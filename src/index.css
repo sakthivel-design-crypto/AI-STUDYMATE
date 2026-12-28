@@ -1,0 +1,133 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Brand palette: Ivory Cream (#FFF8F3), Berry Burgundy (#9D174D), Rose Pink (#E9A1B2), Soft Blush (#FCE7EC), Deep Plum (#34212A) */
+  --color-ivory-cream: #FFF8F3;
+  --color-berry-burgundy: #9D174D;
+  --color-rose-pink: #E9A1B2;
+  --color-soft-blush: #FCE7EC;
+  --color-deep-plum: #34212A;
+
+  /* Neutral surface & ink scale mapped from Ivory Cream (#FFF8F3) to Deep Plum (#34212A) */
+  --color-slate-50: #FFF8F3;
+  --color-slate-100: #FCEFEF;
+  --color-slate-200: #F2DCE2;
+  --color-slate-300: #E9A1B2;
+  --color-slate-400: #C2A0AE;
+  --color-slate-500: #7B5867;
+  --color-slate-600: #5E3F4D;
+  --color-slate-700: #563745;
+  --color-slate-800: #452C38;
+  --color-slate-900: #34212A;
+  --color-slate-950: #22141B;
+
+  /* Supporting & Accent scale mapped to Soft Blush (#FCE7EC), Rose Pink (#E9A1B2) & Berry Burgundy (#9D174D) */
+  --color-blue-50: #FCE7EC;
+  --color-blue-100: #F8D1DC;
+  --color-blue-200: #F2BAC9;
+  --color-blue-300: #E9A1B2;
+  --color-blue-400: #E9A1B2;
+  --color-blue-500: #BE1F61;
+  --color-blue-600: #9D174D;
+  --color-blue-700: #83113F;
+  --color-blue-800: #6B0E34;
+  --color-blue-900: #4A182D;
+  --color-blue-950: #3A1525;
+}
+
+/* Crisp frosted Ivory Cream navigation surfaces in light mode while cards stay bright white */
+:root:not(.dark) .bg-white\/85 {
+  background-color: rgba(255, 248, 243, 0.88);
+}
+:root:not(.dark) .bg-white\/95 {
+  background-color: rgba(255, 248, 243, 0.96);
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+html {
+  font-family: var(--font-sans);
+  scroll-behavior: smooth;
+  overflow-x: hidden;
+}
+
+body {
+  overflow-x: hidden;
+  min-height: 100dvh;
+}
+
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239D174D' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.7rem center;
+  background-size: 0.9rem 0.9rem;
+  padding-right: 2.25rem;
+}
+
+.dark select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23E9A1B2' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 3D Flip utilities for Flashcards */
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* Safe area padding helper for mobile bottom nav */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Print stylesheet for clean summary printing */
+@media print {
+  header, nav, .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .print-only-content {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

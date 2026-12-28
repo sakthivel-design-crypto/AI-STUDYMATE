@@ -1,0 +1,225 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user learning profile, preferences, and gamification totals.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "preferredLanguage": { "type": "string", "enum": ["english", "tamil", "simple_english"] },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "showOnLeaderboard": { "type": "boolean" },
+        "selectedSubjects": { "type": "array" },
+        "totalXp": { "type": "number" },
+        "weeklyXp": { "type": "number" },
+        "weeklyXpResetKey": { "type": "string", "maxLength": 20 },
+        "level": { "type": "number" },
+        "streak": { "type": "number" },
+        "lastActiveDate": { "type": "string", "maxLength": 20 },
+        "quizzesCompleted": { "type": "number" },
+        "questionsAttempted": { "type": "number" },
+        "correctAnswers": { "type": "number" },
+        "perfectScores": { "type": "number" },
+        "totalStudyMinutes": { "type": "number" },
+        "cardsLearned": { "type": "number" },
+        "unlockedBadges": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "totalXp", "level", "streak", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public, PII-free ranking summary opted in by the user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "totalXp": { "type": "number" },
+        "weeklyXp": { "type": "number" },
+        "level": { "type": "number" },
+        "streak": { "type": "number" },
+        "quizzesCompleted": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "showOnLeaderboard": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "totalXp", "weeklyXp", "level", "streak", "showOnLeaderboard", "updatedAt"]
+    },
+    "StudyDocument": {
+      "title": "StudyDocument",
+      "description": "Uploaded PDF document metadata and processing status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contentHash": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileSize": { "type": "number" },
+        "pageCount": { "type": "number" },
+        "wordCount": { "type": "number" },
+        "isScanned": { "type": "boolean" },
+        "ocrUsed": { "type": "boolean" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["ready", "processing", "error"] },
+        "previewText": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "contentHash", "fileName", "fileSize", "pageCount", "status", "createdAt", "updatedAt"]
+    },
+    "DocumentChunk": {
+      "title": "DocumentChunk",
+      "description": "Text chunk extracted from a document with preserved page numbers.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "pageStart": { "type": "number" },
+        "pageEnd": { "type": "number" },
+        "text": { "type": "string", "maxLength": 12000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "index", "pageStart", "pageEnd", "text", "createdAt"]
+    },
+    "DocumentSummary": {
+      "title": "DocumentSummary",
+      "description": "Cached summary for a specific mode and language.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "maxLength": 40 },
+        "language": { "type": "string", "enum": ["english", "tamil", "simple_english"] },
+        "content": { "type": "string", "maxLength": 30000 },
+        "source": { "type": "string", "enum": ["ai", "local_fallback"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "mode", "language", "content", "source", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Q&A turn grounded in a document with page citations.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 12000 },
+        "style": { "type": "string", "enum": ["simple", "detailed", "exam"] },
+        "citations": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "content", "createdAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Completed smart quiz record and XP awarded.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 80 },
+        "subjectName": { "type": "string", "maxLength": 100 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["beginner", "intermediate", "advanced", "expert"] },
+        "totalQuestions": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "xpEarned": { "type": "number" },
+        "isPerfect": { "type": "boolean" },
+        "isDailyChallenge": { "type": "boolean" },
+        "durationSeconds": { "type": "number" },
+        "questionIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "subjectId", "subjectName", "topic", "difficulty", "totalQuestions", "correctCount", "accuracy", "xpEarned", "createdAt"]
+    },
+    "FlashcardSet": {
+      "title": "FlashcardSet",
+      "description": "Saved set of flashcards from a subject or PDF document.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "sourceType": { "type": "string", "enum": ["subject", "document"] },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "cards": { "type": "array" },
+        "learnedCount": { "type": "number" },
+        "revisionCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "sourceType", "cards", "createdAt", "updatedAt"]
+    },
+    "ActivityEntry": {
+      "title": "ActivityEntry",
+      "description": "Timestamped user learning activity item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["quiz", "document", "summary", "chat", "flashcard", "daily", "level_up", "badge"] },
+        "title": { "type": "string", "maxLength": 180 },
+        "xpDelta": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kind", "title", "xpDelta", "createdAt"]
+    },
+    "DailyChallengeRecord": {
+      "title": "DailyChallengeRecord",
+      "description": "Tracks completion of a specific day's daily knowledge challenge.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "correctCount": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "xpEarned": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "dateKey", "correctCount", "totalQuestions", "xpEarned", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User's private profile, preferences, and learning totals (isolated to owner)."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/StudyDocument" },
+      "description": "User's uploaded educational PDFs and metadata."
+    },
+    "/users/{userId}/documents/{docId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DocumentChunk" },
+      "description": "Extracted searchable text chunks with page ranges."
+    },
+    "/users/{userId}/documents/{docId}/summaries/{summaryId}": {
+      "schema": { "$ref": "#/entities/DocumentSummary" },
+      "description": "Cached summaries per mode and language."
+    },
+    "/users/{userId}/documents/{docId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Document AI Q&A conversation turns with citations."
+    },
+    "/users/{userId}/quizAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Completed quiz records and XP earned."
+    },
+    "/users/{userId}/flashcardSets/{setId}": {
+      "schema": { "$ref": "#/entities/FlashcardSet" },
+      "description": "Saved flashcard decks and mastery state."
+    },
+    "/users/{userId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityEntry" },
+      "description": "Recent learning activity log."
+    },
+    "/users/{userId}/dailyChallenges/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyChallengeRecord" },
+      "description": "Completion state for daily challenges."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public opted-in ranking records without PII."
+    }
+  }
+}
