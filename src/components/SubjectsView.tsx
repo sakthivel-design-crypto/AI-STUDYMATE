@@ -130,7 +130,7 @@ export const SubjectsView: React.FC = () => {
                 {pct !== null && (
                   <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                     <div
-                      className="h-full bg-blue-300 rounded-full"
+                      className="h-full progress-sky rounded-full"
                       style={{ width: `${pct}%` }}
                     />
                   </div>

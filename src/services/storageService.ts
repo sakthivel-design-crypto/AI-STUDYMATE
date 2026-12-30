@@ -106,6 +106,8 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
     displayName: profile.displayName.slice(0, 80) || 'Student',
     email: (profile.email || '').slice(0, 160),
     photoURL: (profile.photoURL || '').slice(0, 500),
+    role: profile.role === 'teacher' ? 'teacher' : 'student',
+    dailyGoalMinutes: Math.max(10, Math.min(480, Math.floor(profile.dailyGoalMinutes ?? 45))),
     preferredLanguage: profile.preferredLanguage,
     theme: profile.theme,
     notificationsEnabled: Boolean(profile.notificationsEnabled),
@@ -237,11 +239,14 @@ export async function saveDocumentSummary(
   try {
     await setDoc(doc(db, 'users', userId, 'documents', dId, 'summaries', sId), {
       ownerId: userId,
-      mode: summary.mode,
+      mode: summary.mode.slice(0, 40) || 'quick',
       language: summary.language,
-      content: summary.content.slice(0, 30000),
+      content: summary.content.trim().slice(0, 30000) || 'Summary unavailable.',
       source: summary.source,
-      createdAt: summary.createdAt,
+      createdAt:
+        typeof summary.createdAt === 'string' && summary.createdAt.length >= 10 && summary.createdAt.length <= 40
+          ? summary.createdAt
+          : new Date().toISOString(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);

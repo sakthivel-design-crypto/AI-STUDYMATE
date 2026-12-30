@@ -2,13 +2,15 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private user learning profile, preferences, and gamification totals.",
+      "description": "Private user learning profile, preferences, workspace role, and gamification totals.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "email": { "type": "string", "maxLength": 160 },
         "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["student", "teacher"] },
+        "dailyGoalMinutes": { "type": "number" },
         "preferredLanguage": { "type": "string", "enum": ["english", "tamil", "simple_english"] },
         "theme": { "type": "string", "enum": ["light", "dark"] },
         "notificationsEnabled": { "type": "boolean" },
@@ -137,12 +139,12 @@
     },
     "FlashcardSet": {
       "title": "FlashcardSet",
-      "description": "Saved set of flashcards from a subject or PDF document.",
+      "description": "Saved set of flashcards from a subject, PDF document, or YouTube video.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "sourceType": { "type": "string", "enum": ["subject", "document"] },
+        "sourceType": { "type": "string", "enum": ["subject", "document", "youtube"] },
         "sourceId": { "type": "string", "maxLength": 128 },
         "cards": { "type": "array" },
         "learnedCount": { "type": "number" },
@@ -158,7 +160,7 @@
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["quiz", "document", "summary", "chat", "flashcard", "daily", "level_up", "badge"] },
+        "kind": { "type": "string", "enum": ["quiz", "document", "summary", "chat", "flashcard", "daily", "level_up", "badge", "youtube", "note", "assignment", "tutor"] },
         "title": { "type": "string", "maxLength": 180 },
         "xpDelta": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -178,12 +180,235 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "dateKey", "correctCount", "totalQuestions", "xpEarned", "createdAt"]
+    },
+    "LearningEnrollment": {
+      "title": "LearningEnrollment",
+      "description": "User's enrollment, bookmarks, and topic completion progress for a subject.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 80 },
+        "level": { "type": "string", "enum": ["beginner", "intermediate", "advanced", "expert"] },
+        "bookmarked": { "type": "boolean" },
+        "completedTopics": { "type": "array" },
+        "lastTopic": { "type": "string", "maxLength": 160 },
+        "lastStepIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "subjectId", "level", "bookmarked", "completedTopics", "createdAt", "updatedAt"]
+    },
+    "YouTubeStudyItem": {
+      "title": "YouTubeStudyItem",
+      "description": "Saved YouTube video transcript and generated study notes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoId": { "type": "string", "maxLength": 32 },
+        "url": { "type": "string", "maxLength": 500 },
+        "title": { "type": "string", "maxLength": 240 },
+        "author": { "type": "string", "maxLength": 160 },
+        "source": { "type": "string", "enum": ["youtube_captions", "manual_paste"] },
+        "language": { "type": "string", "enum": ["english", "tamil", "simple_english"] },
+        "segments": { "type": "array" },
+        "fullText": { "type": "string", "maxLength": 200000 },
+        "generatedNotes": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "videoId", "url", "title", "source", "language", "segments", "fullText", "createdAt", "updatedAt"]
+    },
+    "TutorChatSession": {
+      "title": "TutorChatSession",
+      "description": "Saved standalone AI Tutor session with optional PDF grounding.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 180 },
+        "mode": { "type": "string", "enum": ["simple", "detailed", "exam", "beginner", "step_by_step", "revision"] },
+        "language": { "type": "string", "enum": ["english", "tamil", "simple_english"] },
+        "hintsFirst": { "type": "boolean" },
+        "docId": { "type": "string", "maxLength": 128 },
+        "docName": { "type": "string", "maxLength": 200 },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "mode", "language", "hintsFirst", "messages", "createdAt", "updatedAt"]
+    },
+    "NoteItem": {
+      "title": "NoteItem",
+      "description": "Personal study note organized by folder and tags.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "folder": { "type": "string", "maxLength": 80 },
+        "tags": { "type": "array" },
+        "content": { "type": "string", "maxLength": 60000 },
+        "bookmarked": { "type": "boolean" },
+        "linkedDocId": { "type": "string", "maxLength": 128 },
+        "linkedDocName": { "type": "string", "maxLength": 200 },
+        "sourceKind": { "type": "string", "enum": ["manual", "ai_summary", "tutor", "youtube"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "folder", "tags", "content", "bookmarked", "createdAt", "updatedAt"]
+    },
+    "StudyPlannerData": {
+      "title": "StudyPlannerData",
+      "description": "User's weekly timetable, daily study goals, and exam countdowns.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schedule": { "type": "array" },
+        "goals": { "type": "array" },
+        "exams": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "schedule", "goals", "exams", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "In-app notification item isolated to its owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["assignment", "deadline", "grade", "feedback", "study", "revision", "achievement", "system"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 600 },
+        "read": { "type": "boolean" },
+        "targetView": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kind", "title", "body", "read", "createdAt"]
+    },
+    "ClassRoom": {
+      "title": "ClassRoom",
+      "description": "Teacher-managed class with join code and enrolled student IDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "joinCode": { "type": "string", "minLength": 4, "maxLength": 12 },
+        "studentIds": { "type": "array" },
+        "studentNames": { "type": "object" },
+        "materials": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "teacherId", "teacherName", "name", "subject", "joinCode", "studentIds", "materials", "createdAt", "updatedAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Class assignment created by a teacher with draft/published/closed lifecycle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 160 },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subject": { "type": "string", "maxLength": 100 },
+        "instructions": { "type": "string", "maxLength": 8000 },
+        "questionFileName": { "type": "string", "maxLength": 200 },
+        "questionText": { "type": "string", "maxLength": 60000 },
+        "maxMarks": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "availableFrom": { "type": "string", "maxLength": 40 },
+        "durationMinutes": { "type": "number" },
+        "allowResubmit": { "type": "boolean" },
+        "autoReleaseObjective": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published", "closed"] },
+        "answerKeyId": { "type": "string", "maxLength": 128 },
+        "answerKeyConfirmed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "classId", "className", "teacherId", "title", "subject", "maxMarks", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "AnswerKey": {
+      "title": "AnswerKey",
+      "description": "Strictly teacher-only official answer key and rubric for an assignment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "assignmentId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "number" },
+        "sourceFileName": { "type": "string", "maxLength": 200 },
+        "rawText": { "type": "string", "maxLength": 60000 },
+        "confirmedByTeacher": { "type": "boolean" },
+        "confirmedAt": { "type": "string", "maxLength": 40 },
+        "questions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assignmentId", "teacherId", "version", "confirmedByTeacher", "questions", "createdAt", "updatedAt"]
+    },
+    "AssignmentSubmission": {
+      "title": "AssignmentSubmission",
+      "description": "Student assignment submission readable by owning student and assignment teacher.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "assignmentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "answers": { "type": "array" },
+        "overallText": { "type": "string", "maxLength": 60000 },
+        "attachmentFileName": { "type": "string", "maxLength": 200 },
+        "attachmentExcerpt": { "type": "string", "maxLength": 30000 },
+        "attemptNumber": { "type": "number" },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "under_review", "evaluated", "returned"] },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assignmentId", "classId", "studentId", "studentName", "answers", "overallText", "attemptNumber", "status", "createdAt", "updatedAt"]
+    },
+    "AssignmentEvaluation": {
+      "title": "AssignmentEvaluation",
+      "description": "Evaluation record; students can only read their own approved_released evaluations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "submissionId": { "type": "string", "maxLength": 128 },
+        "assignmentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rubricVersion": { "type": "number" },
+        "items": { "type": "array" },
+        "totalAwarded": { "type": "number" },
+        "totalMax": { "type": "number" },
+        "overallFeedback": { "type": "string", "maxLength": 8000 },
+        "needsReview": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["provisional", "approved_released"] },
+        "releasedAt": { "type": "string", "maxLength": 40 },
+        "history": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "submissionId", "assignmentId", "classId", "studentId", "teacherId", "rubricVersion", "items", "totalAwarded", "totalMax", "status", "history", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User's private profile, preferences, and learning totals (isolated to owner)."
+      "description": "User's private profile, preferences, workspace role, and learning totals (isolated to owner)."
     },
     "/users/{userId}/documents/{docId}": {
       "schema": { "$ref": "#/entities/StudyDocument" },
@@ -217,9 +442,53 @@
       "schema": { "$ref": "#/entities/DailyChallengeRecord" },
       "description": "Completion state for daily challenges."
     },
+    "/users/{userId}/learningEnrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/LearningEnrollment" },
+      "description": "User's subject enrollments, bookmarks, and topic completion progress."
+    },
+    "/users/{userId}/youtubeTranscripts/{transcriptId}": {
+      "schema": { "$ref": "#/entities/YouTubeStudyItem" },
+      "description": "User's saved YouTube transcripts and generated study notes."
+    },
+    "/users/{userId}/tutorChats/{sessionId}": {
+      "schema": { "$ref": "#/entities/TutorChatSession" },
+      "description": "User's standalone AI Tutor sessions."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/NoteItem" },
+      "description": "User's personal study notes."
+    },
+    "/users/{userId}/studyPlans/{planId}": {
+      "schema": { "$ref": "#/entities/StudyPlannerData" },
+      "description": "User's study schedule, goals, and exam countdowns."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "User's private in-app notifications."
+    },
     "/leaderboard/{userId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Public opted-in ranking records without PII."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassRoom" },
+      "description": "Teacher-managed classes and enrolled student lists."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Class assignments (teachers manage all own; students read published)."
+    },
+    "/answerKeys/{keyId}": {
+      "schema": { "$ref": "#/entities/AnswerKey" },
+      "description": "Strictly teacher-only official answer keys and rubrics."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/AssignmentSubmission" },
+      "description": "Student submissions (student owns; assignment teacher reads/updates status)."
+    },
+    "/evaluations/{evaluationId}": {
+      "schema": { "$ref": "#/entities/AssignmentEvaluation" },
+      "description": "Evaluations (teacher owns; student reads own approved_released only)."
     }
   }
 }

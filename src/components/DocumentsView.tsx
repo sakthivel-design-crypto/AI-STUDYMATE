@@ -5,12 +5,15 @@ import {
   Download,
   FileText,
   FileUp,
+  GitBranch,
   Lock,
   MessageSquare,
+  Network,
   Printer,
   RefreshCw,
   Send,
   Sparkles,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -26,9 +29,10 @@ import {
   AiServiceError,
   requestDocumentChat,
   requestEmbeddings,
-  requestSummary,
+  streamAiText,
 } from '../services/aiClient';
 import { FormattedProse } from './FormattedProse';
+import { VisualStudioModal } from './VisualStudioModal';
 
 const SUMMARY_MODES: Array<{ id: SummaryMode; label: string }> = [
   { id: 'quick', label: 'Quick Summary' },
@@ -78,19 +82,33 @@ export const DocumentsView: React.FC = () => {
 
   const [summaryMode, setSummaryMode] = useState<SummaryMode>('quick');
   const [summaryBusy, setSummaryBusy] = useState(false);
+  const [summaryStage, setSummaryStage] = useState<string>('');
+  const [summaryDraft, setSummaryDraft] = useState<string>('');
   const [summaryError, setSummaryError] = useState<{ code: string; message: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => summaryAbortRef.current?.abort(), []);
 
   const [chatInput, setChatInput] = useState('');
   const [answerStyle, setAnswerStyle] = useState<AnswerStyle>('detailed');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');
+  const [visualMode, setVisualMode] = useState<'mindmap' | 'flowchart' | null>(null);
 
   const activeDoc: StudyDocument | null =
     documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null;
 
   const summaryKey = `${summaryMode}:${preferredLanguage}`;
   const currentSummary = activeDoc?.summaries[summaryKey] ?? null;
+
+  const stopSummaryStream = () => {
+    summaryAbortRef.current?.abort();
+    summaryAbortRef.current = null;
+    setSummaryBusy(false);
+    setSummaryStage('');
+    setSummaryDraft('');
+  };
 
   // Auto-generate summary after a new document becomes active if missing
   const generateSummary = async (
@@ -101,29 +119,47 @@ export const DocumentsView: React.FC = () => {
   ) => {
     const key = `${mode}:${language}`;
     if (!forceRegenerate && docItem.summaries[key]) return;
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+
     setSummaryBusy(true);
+    setSummaryStage('Connecting to AI...');
+    setSummaryDraft('');
     setSummaryError(null);
+
+    const excerptText = docItem.chunks
+      .slice(0, 14)
+      .map((c) => `[p. ${c.pageStart}] ${c.text}`)
+      .join('\n\n')
+      .slice(0, 38000);
+
     try {
-      const res = await requestSummary({
-        docHash: docItem.contentHash,
-        fileName: docItem.fileName,
+      const content = await streamAiText({
+        kind: 'pdf_summary',
         mode,
         language,
-        chunks: docItem.chunks,
-        forceRegenerate,
+        title: docItem.fileName,
+        text: excerptText,
+        signal: controller.signal,
+        onDelta: (acc) => {
+          setSummaryStage('Streaming summary...');
+          setSummaryDraft(acc);
+        },
       });
+      setSummaryStage('Saving summary...');
       await saveSummaryForDoc(docItem.id, {
         id: `${mode}_${language}`,
         mode,
         language,
-        content: res.content,
+        content: content.trim() || 'No summary text was returned.',
         source: 'ai',
-        createdAt: new Date().toISOString(),
+        createdAt: docItem.summaries[key]?.createdAt || new Date().toISOString(),
       });
-      if (res.cached) {
-        notify('Loaded cached summary without extra AI usage.', 'info');
-      }
     } catch (err) {
+      if ((err as { code?: string })?.code === 'CANCELLED') {
+        return;
+      }
       const message =
         err instanceof Error ? err.message : 'Unable to generate AI summary right now.';
       const code = err instanceof AiServiceError ? err.code : 'UNAVAILABLE';
@@ -139,12 +175,17 @@ export const DocumentsView: React.FC = () => {
         id: `${mode}_${language}`,
         mode,
         language,
-        content: fallback,
+        content: fallback.trim() || 'Offline extractive summary unavailable.',
         source: 'local_fallback',
-        createdAt: new Date().toISOString(),
+        createdAt: docItem.summaries[key]?.createdAt || new Date().toISOString(),
       });
     } finally {
+      if (summaryAbortRef.current === controller) {
+        summaryAbortRef.current = null;
+      }
       setSummaryBusy(false);
+      setSummaryStage('');
+      setSummaryDraft('');
     }
   };
 
@@ -406,7 +447,7 @@ export const DocumentsView: React.FC = () => {
             </div>
             <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
               <div
-                className="h-full bg-blue-300 transition-all duration-300"
+                className="h-full progress-sky transition-all duration-300"
                 style={{ width: `${progress.percent}%` }}
               />
             </div>
@@ -567,15 +608,25 @@ export const DocumentsView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={summaryBusy}
-                          onClick={() => generateSummary(activeDoc, summaryMode, preferredLanguage, true)}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${summaryBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
-                          Regenerate
-                        </button>
+                        {summaryBusy ? (
+                          <button
+                            type="button"
+                            onClick={stopSummaryStream}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#E63946] px-3 text-xs font-semibold text-white hover:opacity-90 whitespace-nowrap cursor-pointer"
+                          >
+                            <Square className="w-3 h-3" aria-hidden="true" />
+                            Stop
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => generateSummary(activeDoc, summaryMode, preferredLanguage, true)}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                            Regenerate
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={!currentSummary}
@@ -603,6 +654,22 @@ export const DocumentsView: React.FC = () => {
                           <Printer className="w-3.5 h-3.5" aria-hidden="true" />
                           Print
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setVisualMode('mindmap')}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#75CFF0] bg-[#DFF5FF]/80 dark:bg-[#123B56] px-2.5 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#B7E8F8]/70 whitespace-nowrap cursor-pointer"
+                        >
+                          <Network className="w-3.5 h-3.5" aria-hidden="true" />
+                          Mind Map
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVisualMode('flowchart')}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#75CFF0] bg-[#DFF5FF]/80 dark:bg-[#123B56] px-2.5 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#B7E8F8]/70 whitespace-nowrap cursor-pointer"
+                        >
+                          <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
+                          Flowchart
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -610,25 +677,49 @@ export const DocumentsView: React.FC = () => {
                   {summaryError && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-800 dark:text-amber-200"
+                      className="rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-start justify-between gap-2"
                     >
-                      <p className="font-semibold">
-                        {summaryError.code === 'QUOTA_EXHAUSTED'
-                          ? 'AI Quota Reached — Showing Grounded Local Summary'
-                          : 'AI Service Notice — Showing Grounded Local Summary'}
-                      </p>
-                      <p className="mt-1 opacity-90">{summaryError.message}</p>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold">
+                          {summaryError.code === 'QUOTA_EXHAUSTED'
+                            ? 'AI Quota Reached — Showing Grounded Local Summary'
+                            : 'AI Service Notice — Showing Grounded Local Summary'}
+                        </p>
+                        <p className="mt-1 opacity-90">{summaryError.message}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => generateSummary(activeDoc, summaryMode, preferredLanguage, true)}
+                        className="rounded-lg border border-amber-400/70 dark:border-amber-700 bg-white/70 dark:bg-amber-900/40 px-2.5 py-1 text-[11px] font-semibold hover:bg-white cursor-pointer shrink-0"
+                      >
+                        Retry AI
+                      </button>
                     </div>
                   )}
 
                   <div className="print-only-content rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-5 min-h-[220px]">
                     {summaryBusy ? (
-                      <div className="space-y-3 animate-pulse">
-                        <div className="h-4 w-2/3 rounded bg-slate-200 dark:bg-slate-800" />
-                        <div className="h-4 w-full rounded bg-slate-200 dark:bg-slate-800" />
-                        <div className="h-4 w-5/6 rounded bg-slate-200 dark:bg-slate-800" />
-                        <div className="h-4 w-3/4 rounded bg-slate-200 dark:bg-slate-800" />
-                      </div>
+                      summaryDraft ? (
+                        <div className="space-y-3">
+                          <div className="flex items-center gap-2 text-xs text-[#0D78AD] dark:text-[#75CFF0] font-semibold">
+                            <Sparkles className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
+                            <span>{summaryStage || 'Streaming summary...'}</span>
+                          </div>
+                          <FormattedProse content={summaryDraft} />
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          <p className="text-xs font-medium text-[#0D78AD] dark:text-[#75CFF0]">
+                            {summaryStage || 'Connecting to AI...'}
+                          </p>
+                          <div className="space-y-3 animate-pulse">
+                            <div className="h-4 w-2/3 rounded bg-slate-200 dark:bg-slate-800" />
+                            <div className="h-4 w-full rounded bg-slate-200 dark:bg-slate-800" />
+                            <div className="h-4 w-5/6 rounded bg-slate-200 dark:bg-slate-800" />
+                            <div className="h-4 w-3/4 rounded bg-slate-200 dark:bg-slate-800" />
+                          </div>
+                        </div>
+                      )
                     ) : currentSummary ? (
                       <div className="space-y-3">
                         <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
@@ -804,6 +895,20 @@ export const DocumentsView: React.FC = () => {
             Upload a PDF above or click &ldquo;Load Sample Study Guide&rdquo; to explore multi-mode summaries and page-cited AI Q&amp;A.
           </p>
         </div>
+      )}
+
+      {activeDoc && visualMode && (
+        <VisualStudioModal
+          open={Boolean(visualMode)}
+          onClose={() => setVisualMode(null)}
+          title={activeDoc.fileName.replace(/\.[^.]+$/, '')}
+          sourceText={
+            currentSummary?.content ||
+            activeDoc.chunks.slice(0, 12).map((c) => c.text).join('\n\n')
+          }
+          language={preferredLanguage}
+          initialMode={visualMode}
+        />
       )}
     </div>
   );

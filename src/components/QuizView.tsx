@@ -24,6 +24,7 @@ const ALL_TYPES: Array<{ id: QuestionType; label: string }> = [
   { id: 'fill_blank', label: 'Fill in the Blank' },
   { id: 'match', label: 'Match Following' },
   { id: 'short_answer', label: 'Short Answer' },
+  { id: 'numerical', label: 'Numerical' },
 ];
 
 export const QuizView: React.FC = () => {
@@ -49,6 +50,8 @@ export const QuizView: React.FC = () => {
   ]);
   const [instantFeedback, setInstantFeedback] = useState(true);
   const [useAiFresh, setUseAiFresh] = useState(false);
+  const [timedMode, setTimedMode] = useState(false);
+  const [timeRemainingSec, setTimeRemainingSec] = useState(0);
   const [loading, setLoading] = useState(false);
 
   const [questions, setQuestions] = useState<QuizQuestion[]>([]);
@@ -137,6 +140,7 @@ export const QuizView: React.FC = () => {
       setCheckedIds({});
       setSummaryResult(null);
       setStartedAt(Date.now());
+      setTimeRemainingSec(timedMode ? count * 60 : 0);
       setStage('active');
     } finally {
       setLoading(false);
@@ -169,6 +173,21 @@ export const QuizView: React.FC = () => {
     });
     setStage('results');
   };
+
+  useEffect(() => {
+    if (stage !== 'active' || !timedMode || timeRemainingSec <= 0) return;
+    const t = window.setInterval(() => {
+      setTimeRemainingSec((prev) => {
+        if (prev <= 1) {
+          handleSubmitQuiz();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, timedMode]);
 
   const matchOptions = useMemo(() => {
     if (!currentQuestion || currentQuestion.type !== 'match' || !currentQuestion.matchPairs) {
@@ -310,6 +329,15 @@ export const QuizView: React.FC = () => {
             <label className="inline-flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
+                checked={timedMode}
+                onChange={(e) => setTimedMode(e.target.checked)}
+                className="w-4 h-4 accent-blue-600"
+              />
+              Timed Mock Exam ({count} min)
+            </label>
+            <label className="inline-flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
                 checked={useAiFresh}
                 onChange={(e) => setUseAiFresh(e.target.checked)}
                 className="w-4 h-4 accent-blue-600"
@@ -345,11 +373,18 @@ export const QuizView: React.FC = () => {
             <span>
               Question {currentIdx + 1} of {questions.length} · {currentQuestion.topic}
             </span>
-            <span className="capitalize">{currentQuestion.difficulty}</span>
+            <span className="flex items-center gap-3">
+              {timedMode && timeRemainingSec > 0 && (
+                <span className={`font-mono font-bold ${timeRemainingSec <= 60 ? 'text-[#E63946]' : 'text-[#1875AD] dark:text-[#87CEEB]'}`}>
+                  {Math.floor(timeRemainingSec / 60)}:{String(timeRemainingSec % 60).padStart(2, '0')} left
+                </span>
+              )}
+              <span className="capitalize">{currentQuestion.difficulty}</span>
+            </span>
           </div>
           <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div
-              className="h-full bg-blue-300 transition-all duration-300"
+              className="h-full progress-sky transition-all duration-300"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -400,20 +435,21 @@ export const QuizView: React.FC = () => {
             </div>
           )}
 
-          {/* Fill in the blank */}
-          {currentQuestion.type === 'fill_blank' && (
+          {/* Fill in the blank & Numerical */}
+          {(currentQuestion.type === 'fill_blank' || currentQuestion.type === 'numerical') && (
             <div className="space-y-3">
               <label htmlFor="quiz-blank" className="sr-only">
                 Type your answer
               </label>
               <input
                 id="quiz-blank"
-                type="text"
+                type={currentQuestion.type === 'numerical' ? 'number' : 'text'}
+                step={currentQuestion.type === 'numerical' ? 'any' : undefined}
                 value={typeof val === 'string' ? val : ''}
                 onChange={(e) =>
                   setAnswers((prev) => ({ ...prev, [currentQuestion.id]: e.target.value }))
                 }
-                placeholder="Type the missing term…"
+                placeholder={currentQuestion.type === 'numerical' ? 'Enter numerical value…' : 'Type the missing term…'}
                 className="w-full min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-4 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
               {instantFeedback && !isChecked && (

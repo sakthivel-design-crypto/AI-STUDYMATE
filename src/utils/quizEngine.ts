@@ -100,6 +100,17 @@ export function evaluateAnswer(question: QuizQuestion, userAnswer: string | Reco
   if (question.type === 'mcq' || question.type === 'true_false') {
     return normUser === normCorrect;
   }
+  if (question.type === 'numerical') {
+    const parseNum = (s: string) => {
+      const m = s.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+      return m ? Number(m[0]) : Number.NaN;
+    };
+    const uNum = parseNum(userAnswer);
+    const cNum = parseNum(question.correctAnswer);
+    if (Number.isNaN(uNum) || Number.isNaN(cNum)) return false;
+    const tol = question.numericTolerance ?? 0.01;
+    return Math.abs(uNum - cNum) <= tol;
+  }
   if (question.type === 'fill_blank') {
     return normUser === normCorrect || normUser.includes(normCorrect);
   }

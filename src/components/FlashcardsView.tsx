@@ -12,6 +12,7 @@ import { SUBJECTS } from '../data/subjects';
 import type { FlashcardItem, FlashcardSet } from '../types';
 import { shuffleArray } from '../utils/quizEngine';
 import { requestAiFlashcards } from '../services/aiClient';
+import { computeNextReview, isCardDueForReview, type ReviewRating } from '../utils/evaluationEngine';
 
 function buildLocalCardsFromText(title: string, text: string): FlashcardItem[] {
   const sentences = text
@@ -32,19 +33,21 @@ function buildLocalCardsFromText(title: string, text: string): FlashcardItem[] {
 }
 
 export const FlashcardsView: React.FC = () => {
-  const { documents, flashcardSets, saveFlashcards, notify, user } = useApp();
+  const { documents, youtubeItems, flashcardSets, saveFlashcards, notify, user } = useApp();
   const [selectedSetId, setSelectedSetId] = useState<string | null>(flashcardSets[0]?.id ?? null);
   const [cardIndex, setCardIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
 
-  const [sourceType, setSourceType] = useState<'subject' | 'document'>('subject');
+  const [sourceType, setSourceType] = useState<'subject' | 'document' | 'youtube'>('subject');
   const [subjectId, setSubjectId] = useState('data_analytics');
   const [docId, setDocId] = useState(documents[0]?.id ?? '');
+  const [ytId, setYtId] = useState(youtubeItems[0]?.id ?? '');
   const [generating, setGenerating] = useState(false);
 
   const activeSet =
     flashcardSets.find((s) => s.id === selectedSetId) ?? flashcardSets[0] ?? null;
   const currentCard = activeSet?.cards[cardIndex] ?? null;
+  const dueCount = activeSet ? activeSet.cards.filter((c) => isCardDueForReview(c)).length : 0;
 
   const handleGenerate = async () => {
     setGenerating(true);
@@ -57,6 +60,11 @@ export const FlashcardsView: React.FC = () => {
         title = doc.fileName.replace(/\.[^.]+$/, '');
         sourceText = doc.chunks.map((c) => c.text).join('\n').slice(0, 14000);
         sourceRef = doc.id;
+      } else if (sourceType === 'youtube' && youtubeItems.length > 0) {
+        const yt = youtubeItems.find((y) => y.id === ytId) ?? youtubeItems[0];
+        title = yt.title;
+        sourceText = yt.fullText.slice(0, 14000);
+        sourceRef = yt.id;
       } else {
         const subj = SUBJECTS.find((s) => s.id === subjectId) ?? SUBJECTS[0];
         title = subj.name;
@@ -100,16 +108,23 @@ export const FlashcardsView: React.FC = () => {
     }
   };
 
-  const updateCardStatus = async (status: 'learned' | 'revision') => {
+  const rateCard = async (rating: ReviewRating) => {
     if (!activeSet || !currentCard) return;
+    const updatedCard = computeNextReview(currentCard, rating);
     const nextCards = activeSet.cards.map((c, idx) =>
-      idx === cardIndex ? { ...c, status } : c
+      idx === cardIndex ? updatedCard : c
     );
     await saveFlashcards({ ...activeSet, cards: nextCards });
     setFlipped(false);
     if (cardIndex < activeSet.cards.length - 1) {
       setCardIndex(cardIndex + 1);
     }
+    notify(
+      updatedCard.intervalDays && updatedCard.intervalDays > 0
+        ? `Scheduled next review in ${updatedCard.intervalDays} day${updatedCard.intervalDays === 1 ? '' : 's'}.`
+        : 'Queued for immediate review.',
+      'info'
+    );
   };
 
   const handleShuffle = async () => {
@@ -142,18 +157,21 @@ export const FlashcardsView: React.FC = () => {
             <select
               id="fc-source-type"
               value={sourceType}
-              onChange={(e) => setSourceType(e.target.value as 'subject' | 'document')}
+              onChange={(e) => setSourceType(e.target.value as 'subject' | 'document' | 'youtube')}
               className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100"
             >
               <option value="subject">Subject</option>
               <option value="document" disabled={documents.length === 0}>
                 Uploaded Document ({documents.length})
               </option>
+              <option value="youtube" disabled={youtubeItems.length === 0}>
+                YouTube Video ({youtubeItems.length})
+              </option>
             </select>
           </div>
           <div>
             <label htmlFor="fc-source-item" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              {sourceType === 'document' ? 'Choose document' : 'Choose subject'}
+              {sourceType === 'document' ? 'Choose document' : sourceType === 'youtube' ? 'Choose video' : 'Choose subject'}
             </label>
             {sourceType === 'document' && documents.length > 0 ? (
               <select
@@ -165,6 +183,19 @@ export const FlashcardsView: React.FC = () => {
                 {documents.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.fileName}
+                  </option>
+                ))}
+              </select>
+            ) : sourceType === 'youtube' && youtubeItems.length > 0 ? (
+              <select
+                id="fc-source-item"
+                value={ytId || youtubeItems[0].id}
+                onChange={(e) => setYtId(e.target.value)}
+                className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm text-slate-900 dark:text-slate-100"
+              >
+                {youtubeItems.map((y) => (
+                  <option key={y.id} value={y.id}>
+                    {y.title}
                   </option>
                 ))}
               </select>
@@ -232,7 +263,8 @@ export const FlashcardsView: React.FC = () => {
           <div className="lg:col-span-8 space-y-5">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               <span>
-                Card {cardIndex + 1} of {activeSet.cards.length} · Status: {currentCard.status}
+                Card {cardIndex + 1} of {activeSet.cards.length} · Due today: <strong>{dueCount}</strong>
+                {currentCard.intervalDays ? ` · Interval ${currentCard.intervalDays}d` : ''}
               </span>
               <button
                 type="button"
@@ -269,7 +301,7 @@ export const FlashcardsView: React.FC = () => {
                 </div>
 
                 {/* Back */}
-                <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-2xl border border-blue-500/40 bg-blue-600 text-white p-8 flex flex-col items-center justify-center text-center">
+                <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-2xl border border-white/40 bg-gradient-to-br from-[#2794CE] via-[#1875AD] to-[#125E8C] text-white p-8 flex flex-col items-center justify-center text-center shadow-[0_22px_48px_-14px_rgba(24,117,173,0.5)]">
                   <p className="text-xs font-medium text-blue-100 mb-3">Answer</p>
                   <p className="text-base sm:text-lg font-medium leading-relaxed">
                     {currentCard.answer}
@@ -306,22 +338,36 @@ export const FlashcardsView: React.FC = () => {
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => updateCardStatus('revision')}
-                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-950/30 px-4 text-xs font-semibold text-amber-800 dark:text-amber-300"
+                  onClick={() => rateCard('again')}
+                  className="min-h-[40px] rounded-xl border border-[#E63946]/40 bg-[#E63946]/10 px-3 text-xs font-semibold text-[#E63946]"
                 >
-                  <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  Mark for Revision
+                  Again
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateCardStatus('learned')}
-                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
+                  onClick={() => rateCard('hard')}
+                  className="min-h-[40px] inline-flex items-center gap-1 rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-950/30 px-3 text-xs font-semibold text-amber-800 dark:text-amber-300"
                 >
-                  <Check className="w-4 h-4" aria-hidden="true" />
-                  Mark as Learned
+                  <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Hard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => rateCard('good')}
+                  className="min-h-[40px] rounded-xl bg-[#1875AD] px-3.5 text-xs font-semibold text-white hover:bg-[#125E8C]"
+                >
+                  Good
+                </button>
+                <button
+                  type="button"
+                  onClick={() => rateCard('easy')}
+                  className="min-h-[40px] inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  Easy
                 </button>
               </div>
             </div>

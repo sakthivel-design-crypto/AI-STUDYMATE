@@ -23,7 +23,7 @@ export const LevelUpModal: React.FC = () => {
           <X className="w-5 h-5" aria-hidden="true" />
         </button>
 
-        <div className="mx-auto w-16 h-16 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-lg">
+        <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-br from-[#399CD1] to-[#1875AD] ring-2 ring-[#E63946]/35 text-white flex items-center justify-center shadow-[0_14px_30px_-8px_rgba(24,117,173,0.55)]">
           <Trophy className="w-8 h-8" aria-hidden="true" />
         </div>
 

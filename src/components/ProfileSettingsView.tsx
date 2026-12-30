@@ -132,6 +132,51 @@ export const ProfileSettingsView: React.FC = () => {
           </button>
         </div>
 
+        {/* Workspace Role */}
+        <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Workspace Role
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Switch between Student learning view and Teacher assessment portal. Note: on client-side Firebase Starter setup, role preferences are self-selected for workflow convenience.
+            </p>
+          </div>
+          <select
+            aria-label="Workspace role"
+            value={profile?.role ?? 'student'}
+            onChange={(e) => updateUserSettings({ role: e.target.value as 'student' | 'teacher' })}
+            className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs font-medium text-slate-900 dark:text-slate-100 shrink-0"
+          >
+            <option value="student">Student</option>
+            <option value="teacher">Teacher</option>
+          </select>
+        </div>
+
+        {/* Daily Study Goal */}
+        <div className="p-5 flex items-center justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Daily Study Goal (minutes)
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Tracks your daily progress bar on the Dashboard.
+            </p>
+          </div>
+          <input
+            type="number"
+            min={10}
+            max={480}
+            step={5}
+            aria-label="Daily study goal in minutes"
+            value={profile?.dailyGoalMinutes ?? 45}
+            onChange={(e) =>
+              updateUserSettings({ dailyGoalMinutes: Math.max(10, Math.min(480, Number(e.target.value) || 45)) })
+            }
+            className="w-24 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+          />
+        </div>
+
         {/* Language */}
         <div className="p-5 flex items-center justify-between gap-4">
           <div>

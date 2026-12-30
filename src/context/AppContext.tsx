@@ -13,17 +13,29 @@ import {
 import { auth, googleProvider, testFirestoreConnection } from '../firebase';
 import type {
   ActivityEntry,
+  AnswerKey,
+  AppNotification,
   AppView,
+  Assignment,
+  AssignmentEvaluation,
+  AssignmentSubmission,
   BadgeDefinition,
   ChatMessage,
+  ClassRoom,
   DailyChallengeRecord,
   DifficultyLevel,
   DocumentSummary,
   FlashcardSet,
   LanguageOption,
+  LearningEnrollment,
+  NoteItem,
   QuizAttempt,
   StudyDocument,
+  StudyPlannerData,
+  TutorChatSession,
   UserProfile,
+  UserRole,
+  YouTubeStudyItem,
 } from '../types';
 import {
   calculateQuizXp,
@@ -54,6 +66,33 @@ import {
   saveUserProfile,
   syncLeaderboardEntry,
 } from '../services/storageService';
+import {
+  deleteAssignment as deleteAssignmentRemote,
+  deleteClassRoom as deleteClassRemote,
+  deleteUserSubdoc,
+  fetchAssignmentsForClasses,
+  fetchClassesForUser,
+  fetchEvaluationsForUser,
+  fetchStudyPlanner,
+  fetchSubmissionsForUser,
+  fetchTeacherAnswerKeys,
+  fetchUserSubcollection,
+  findClassByJoinCode,
+  loadPlatformGuestData,
+  makeDefaultPlanner,
+  saveAnswerKey as saveAnswerKeyRemote,
+  saveAssignment as saveAssignmentRemote,
+  saveClassRoom as saveClassRemote,
+  saveEvaluation as saveEvaluationRemote,
+  savePlatformGuestData,
+  saveStudyPlanner as saveStudyPlannerRemote,
+  saveSubmission as saveSubmissionRemote,
+  saveUserSubdoc,
+} from '../services/platformStorage';
+import {
+  resolveViewFromHash,
+  shouldNavigateAfterExplicitAuth,
+} from '../utils/authRedirect';
 
 export interface ToastNotice {
   id: string;
@@ -65,6 +104,7 @@ export interface QuizLaunchPreset {
   subjectId: string;
   topic?: string;
   difficulty?: DifficultyLevel;
+  youtubeSourceId?: string;
 }
 
 export interface LevelUpEvent {
@@ -79,12 +119,45 @@ interface PendingAuthAction {
   question?: string;
 }
 
+function readInitialViewFromHash(): AppView {
+  try {
+    return resolveViewFromHash(window.location.hash);
+  } catch {
+    return 'landing';
+  }
+}
+
+const SIDEBAR_COLLAPSED_KEY = 'studymate_sidebar_collapsed_v1';
+
+export interface BreadcrumbItem {
+  label: string;
+  onClick?: () => void;
+}
+
 interface AppContextValue {
   view: AppView;
   setView: (v: AppView) => void;
+  navHistory: AppView[];
+  canGoBack: boolean;
+  goBack: () => void;
+  breadcrumbs: BreadcrumbItem[] | null;
+  setBreadcrumbs: (items: BreadcrumbItem[] | null) => void;
+  setSubBackHandler: (fn: (() => boolean) | null) => void;
+  setUnsavedGuard: (fn: (() => string | null) | null) => void;
+  unsavedPrompt: string | null;
+  confirmDiscardUnsaved: () => void;
+  cancelDiscardUnsaved: () => void;
+  sidebarCollapsed: boolean;
+  toggleSidebarCollapsed: () => void;
+  mobileNavOpen: boolean;
+  setMobileNavOpen: (open: boolean) => void;
+  notificationsOpen: boolean;
+  setNotificationsOpen: (open: boolean) => void;
+
   authReady: boolean;
   user: User | null;
   profile: UserProfile | null;
+  role: UserRole;
   guestTheme: 'light' | 'dark';
   theme: 'light' | 'dark';
   toggleTheme: () => void;
@@ -121,20 +194,78 @@ interface AppContextValue {
   activities: ActivityEntry[];
   dailyRecords: DailyChallengeRecord[];
 
+  // New platform data & actions
+  enrollments: LearningEnrollment[];
+  saveEnrollment: (item: LearningEnrollment) => Promise<void>;
+
+  youtubeItems: YouTubeStudyItem[];
+  saveYouTubeItem: (item: YouTubeStudyItem) => Promise<void>;
+  deleteYouTubeItem: (id: string) => Promise<void>;
+
+  tutorSessions: TutorChatSession[];
+  saveTutorSession: (session: TutorChatSession) => Promise<void>;
+  deleteTutorSession: (id: string) => Promise<void>;
+
+  notes: NoteItem[];
+  saveNote: (note: NoteItem) => Promise<void>;
+  deleteNote: (id: string) => Promise<void>;
+
+  planner: StudyPlannerData;
+  updatePlanner: (next: StudyPlannerData) => Promise<void>;
+
+  notifications: AppNotification[];
+  unreadNotificationsCount: number;
+  pushNotification: (item: Omit<AppNotification, 'id' | 'ownerId' | 'read' | 'createdAt'>) => Promise<void>;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+
+  classes: ClassRoom[];
+  saveClass: (room: ClassRoom) => Promise<void>;
+  removeClass: (classId: string) => Promise<void>;
+  joinClassByCode: (code: string) => Promise<{ ok: boolean; message: string; classRoom?: ClassRoom }>;
+
+  assignments: Assignment[];
+  saveAssignmentItem: (item: Assignment) => Promise<void>;
+  removeAssignmentItem: (assignmentId: string) => Promise<void>;
+
+  answerKeys: AnswerKey[];
+  saveAnswerKeyItem: (key: AnswerKey) => Promise<void>;
+
+  submissions: AssignmentSubmission[];
+  saveSubmissionItem: (sub: AssignmentSubmission) => Promise<void>;
+
+  evaluations: AssignmentEvaluation[];
+  saveEvaluationItem: (ev: AssignmentEvaluation) => Promise<void>;
+
   quizPreset: QuizLaunchPreset | null;
   launchQuizPreset: (preset: QuizLaunchPreset) => void;
   clearQuizPreset: () => void;
 
   authModalOpen: boolean;
   authModalMessage: string;
-  openAuthModal: (message?: string, pendingAction?: PendingAuthAction) => void;
+  authModalInitialMode: 'login' | 'signup';
+  openAuthModal: (message?: string, pendingAction?: PendingAuthAction, mode?: 'login' | 'signup') => void;
   closeAuthModal: () => void;
   signInGoogle: () => Promise<void>;
   signInEmail: (email: string, password: string) => Promise<void>;
   signUpEmail: (name: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
-  updateUserSettings: (patch: Partial<Pick<UserProfile, 'displayName' | 'notificationsEnabled' | 'showOnLeaderboard' | 'selectedSubjects' | 'preferredLanguage' | 'theme'>>) => Promise<void>;
+  updateUserSettings: (
+    patch: Partial<
+      Pick<
+        UserProfile,
+        | 'displayName'
+        | 'role'
+        | 'dailyGoalMinutes'
+        | 'notificationsEnabled'
+        | 'showOnLeaderboard'
+        | 'selectedSubjects'
+        | 'preferredLanguage'
+        | 'theme'
+      >
+    >
+  ) => Promise<void>;
   deleteAccount: () => Promise<void>;
 
   pendingChatQuestion: string | null;
@@ -147,7 +278,6 @@ interface AppContextValue {
   notify: (title: string, kind?: ToastNotice['kind']) => void;
   dismissToast: (id: string) => void;
 
-  // Derived real stats (for signed-in user or guest session)
   stats: {
     totalXp: number;
     weeklyXp: number;
@@ -176,6 +306,8 @@ function makeDefaultProfile(user: User, theme: 'light' | 'dark', lang: LanguageO
     displayName: user.displayName || user.email?.split('@')[0] || 'Student',
     email: user.email || '',
     photoURL: user.photoURL || '',
+    role: 'student',
+    dailyGoalMinutes: 45,
     preferredLanguage: lang,
     theme,
     notificationsEnabled: true,
@@ -201,11 +333,59 @@ function makeDefaultProfile(user: User, theme: 'light' | 'dark', lang: LanguageO
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const guestInit = useMemo(() => loadGuestSnapshot(), []);
+  const platformGuestInit = useMemo(() => loadPlatformGuestData(), []);
 
-  const [view, setView] = useState<AppView>('home');
+  const [view, setViewState] = useState<AppView>(() => readInitialViewFromHash());
+  const [navHistory, setNavHistory] = useState<AppView[]>([]);
+  const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[] | null>(null);
+  const subBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const setSubBackHandler = useCallback((fn: (() => boolean) | null) => {
+    subBackHandlerRef.current = fn;
+  }, []);
+  const unsavedGuardRef = useRef<(() => string | null) | null>(null);
+  const pendingNavActionRef = useRef<(() => void) | null>(null);
+  const [unsavedPrompt, setUnsavedPrompt] = useState<string | null>(null);
+  const setUnsavedGuard = useCallback((fn: (() => string | null) | null) => {
+    unsavedGuardRef.current = fn;
+  }, []);
+  const runWithUnsavedGuard = useCallback((action: () => void) => {
+    const message = unsavedGuardRef.current?.() ?? null;
+    if (message) {
+      pendingNavActionRef.current = action;
+      setUnsavedPrompt(message);
+      return;
+    }
+    action();
+  }, []);
+  const confirmDiscardUnsaved = useCallback(() => {
+    const fn = pendingNavActionRef.current;
+    pendingNavActionRef.current = null;
+    unsavedGuardRef.current = null;
+    setUnsavedPrompt(null);
+    fn?.();
+  }, []);
+  const cancelDiscardUnsaved = useCallback(() => {
+    pendingNavActionRef.current = null;
+    setUnsavedPrompt(null);
+  }, []);
+  const viewRef = useRef<AppView>(view);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [guestRole, setGuestRole] = useState<UserRole>('student');
 
   const [guestTheme, setGuestTheme] = useState<'light' | 'dark'>(guestInit.theme);
   const [guestLanguage, setGuestLanguage] = useState<LanguageOption>(guestInit.language);
@@ -218,32 +398,132 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activities, setActivities] = useState<ActivityEntry[]>(guestInit.activities);
   const [dailyRecords, setDailyRecords] = useState<DailyChallengeRecord[]>(guestInit.dailyRecords);
 
+  // New platform collections
+  const [enrollments, setEnrollments] = useState<LearningEnrollment[]>(platformGuestInit.enrollments);
+  const [youtubeItems, setYouTubeItems] = useState<YouTubeStudyItem[]>(platformGuestInit.youtubeItems);
+  const [tutorSessions, setTutorSessions] = useState<TutorChatSession[]>(platformGuestInit.tutorSessions);
+  const [notes, setNotes] = useState<NoteItem[]>(platformGuestInit.notes);
+  const [planner, setPlanner] = useState<StudyPlannerData>(platformGuestInit.planner);
+  const [notifications, setNotifications] = useState<AppNotification[]>(platformGuestInit.notifications);
+  const [classes, setClasses] = useState<ClassRoom[]>(platformGuestInit.classes);
+  const [assignments, setAssignments] = useState<Assignment[]>(platformGuestInit.assignments);
+  const [answerKeys, setAnswerKeys] = useState<AnswerKey[]>(platformGuestInit.answerKeys);
+  const [submissions, setSubmissions] = useState<AssignmentSubmission[]>(platformGuestInit.submissions);
+  const [evaluations, setEvaluations] = useState<AssignmentEvaluation[]>(platformGuestInit.evaluations);
+
   const [quizPreset, setQuizPreset] = useState<QuizLaunchPreset | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalInitialMode, setAuthModalInitialMode] = useState<'login' | 'signup'>('login');
   const [authModalMessage, setAuthModalMessage] = useState(
-    'Unlock AI-powered learning. Sign in to ask questions and explore your documents.'
+    'Sign in to sync documents, assignments, YouTube notes, and AI tutoring across devices.'
   );
   const [pendingAction, setPendingAction] = useState<PendingAuthAction | null>(null);
+  const explicitAuthPendingRef = useRef(false);
   const [pendingChatQuestion, setPendingChatQuestion] = useState<string | null>(null);
   const [levelUpEvent, setLevelUpEvent] = useState<LevelUpEvent | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const theme: 'light' | 'dark' = profile?.theme ?? guestTheme;
   const preferredLanguage: LanguageOption = profile?.preferredLanguage ?? guestLanguage;
+  const role: UserRole = profile?.role ?? guestRole;
 
-  // Refs avoid stale closures inside onAuthStateChanged so guest PDFs & prefs always survive sign-in
+  const setView = useCallback((next: AppView) => {
+    const prev = viewRef.current;
+    if (next === prev) {
+      setMobileNavOpen(false);
+      return;
+    }
+    runWithUnsavedGuard(() => {
+      setNavHistory((hist) => [...hist.slice(-24), viewRef.current]);
+      setBreadcrumbs(null);
+      subBackHandlerRef.current = null;
+      setViewState(next);
+      setMobileNavOpen(false);
+      try {
+        const targetHash = `#/${next}`;
+        if (window.location.hash !== targetHash) {
+          window.history.pushState({ view: next }, '', targetHash);
+        }
+      } catch {
+        // ignore
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }, [runWithUnsavedGuard]);
+
+  const goBack = useCallback(() => {
+    if (subBackHandlerRef.current && subBackHandlerRef.current()) {
+      return;
+    }
+    runWithUnsavedGuard(() => {
+      setNavHistory((hist) => {
+        if (hist.length > 0) {
+          const prev = hist[hist.length - 1];
+          setBreadcrumbs(null);
+          subBackHandlerRef.current = null;
+          setViewState(prev);
+          try {
+            window.history.replaceState({ view: prev }, '', `#/${prev}`);
+          } catch {
+            // ignore
+          }
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return hist.slice(0, -1);
+        }
+        if (viewRef.current !== 'dashboard') {
+          setBreadcrumbs(null);
+          subBackHandlerRef.current = null;
+          setViewState('dashboard');
+          try {
+            window.history.replaceState({ view: 'dashboard' }, '', '#/dashboard');
+          } catch {
+            // ignore
+          }
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return [];
+      });
+    });
+  }, [runWithUnsavedGuard]);
+
+  const canGoBack = view !== 'dashboard' || navHistory.length > 0;
+
+  useEffect(() => {
+    const onHashOrPop = () => {
+      const parsed = readInitialViewFromHash();
+      if (parsed !== viewRef.current) {
+        setBreadcrumbs(null);
+        subBackHandlerRef.current = null;
+        setViewState(parsed);
+      }
+    };
+    window.addEventListener('hashchange', onHashOrPop);
+    window.addEventListener('popstate', onHashOrPop);
+    return () => {
+      window.removeEventListener('hashchange', onHashOrPop);
+      window.removeEventListener('popstate', onHashOrPop);
+    };
+  }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Refs avoid stale closures inside onAuthStateChanged
   const docsRef = useRef(documents);
   const guestThemeRef = useRef(guestTheme);
   const guestLanguageRef = useRef(guestLanguage);
-  useEffect(() => {
-    docsRef.current = documents;
-  }, [documents]);
-  useEffect(() => {
-    guestThemeRef.current = guestTheme;
-  }, [guestTheme]);
-  useEffect(() => {
-    guestLanguageRef.current = guestLanguage;
-  }, [guestLanguage]);
+  useEffect(() => { docsRef.current = documents; }, [documents]);
+  useEffect(() => { guestThemeRef.current = guestTheme; }, [guestTheme]);
+  useEffect(() => { guestLanguageRef.current = guestLanguage; }, [guestLanguage]);
 
   // Apply Tailwind dark class cleanly on <html>
   useEffect(() => {
@@ -255,7 +535,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#22141B' : '#FFF8F3');
+      metaTheme.setAttribute('content', theme === 'dark' ? '#0B1B2E' : '#F8FCFF');
     }
   }, [theme]);
 
@@ -286,6 +566,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [authReady, user, documents, attempts, flashcardSets, activities, dailyRecords, seenQuestionIds, guestTheme, guestLanguage]);
 
+  useEffect(() => {
+    if (!authReady || user) return;
+    savePlatformGuestData({
+      enrollments,
+      youtubeItems,
+      tutorSessions,
+      notes,
+      planner,
+      notifications,
+      classes,
+      assignments,
+      answerKeys,
+      submissions,
+      evaluations,
+    });
+  }, [
+    authReady,
+    user,
+    enrollments,
+    youtubeItems,
+    tutorSessions,
+    notes,
+    planner,
+    notifications,
+    classes,
+    assignments,
+    answerKeys,
+    submissions,
+    evaluations,
+  ]);
+
   // Boot Firestore connection check & Auth listener
   useEffect(() => {
     testFirestoreConnection();
@@ -313,16 +624,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         setProfile(loadedProfile);
 
-        const [remoteDocs, remoteAttempts, remoteCards, remoteActs, remoteDaily] =
-          await Promise.all([
-            fetchUserDocuments(nextUser.uid),
-            fetchQuizAttempts(nextUser.uid),
-            fetchFlashcardSets(nextUser.uid),
-            fetchActivities(nextUser.uid),
-            fetchDailyChallenges(nextUser.uid),
-          ]);
+        const [
+          remoteDocs,
+          remoteAttempts,
+          remoteCards,
+          remoteActs,
+          remoteDaily,
+          remoteEnrollments,
+          remoteYT,
+          remoteTutor,
+          remoteNotes,
+          remotePlanner,
+          remoteNotifs,
+          remoteClasses,
+          remoteKeys,
+          remoteEvals,
+        ] = await Promise.all([
+          fetchUserDocuments(nextUser.uid),
+          fetchQuizAttempts(nextUser.uid),
+          fetchFlashcardSets(nextUser.uid),
+          fetchActivities(nextUser.uid),
+          fetchDailyChallenges(nextUser.uid),
+          fetchUserSubcollection<LearningEnrollment>(nextUser.uid, 'learningEnrollments', 60),
+          fetchUserSubcollection<YouTubeStudyItem>(nextUser.uid, 'youtubeTranscripts', 30),
+          fetchUserSubcollection<TutorChatSession>(nextUser.uid, 'tutorChats', 30),
+          fetchUserSubcollection<NoteItem>(nextUser.uid, 'notes', 80),
+          fetchStudyPlanner(nextUser.uid),
+          fetchUserSubcollection<AppNotification>(nextUser.uid, 'notifications', 50),
+          fetchClassesForUser(nextUser.uid),
+          fetchTeacherAnswerKeys(nextUser.uid),
+          fetchEvaluationsForUser(nextUser.uid),
+        ]);
 
-        // Preserve any guest-uploaded documents across sign-in so context is never lost
+        const classIds = remoteClasses.map((c) => c.id);
+        const remoteAssignments = await fetchAssignmentsForClasses(nextUser.uid, classIds);
+        const taughtAssignmentIds = remoteAssignments
+          .filter((a) => a.teacherId === nextUser.uid)
+          .map((a) => a.id);
+        const remoteSubs = await fetchSubmissionsForUser(nextUser.uid, taughtAssignmentIds);
+
+        // Preserve guest-uploaded PDFs across sign-in
         const mergedDocs = [...remoteDocs];
         const remoteHashes = new Set(remoteDocs.map((d) => d.contentHash));
         for (const gd of docsRef.current) {
@@ -339,6 +680,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFlashcardSets(remoteCards);
         setActivities(remoteActs);
         setDailyRecords(remoteDaily);
+
+        setEnrollments(remoteEnrollments);
+        setYouTubeItems(remoteYT.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+        setTutorSessions(remoteTutor.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+        setNotes(remoteNotes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+        setPlanner(remotePlanner);
+        setNotifications(remoteNotifs.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+        setClasses(remoteClasses);
+        setAssignments(remoteAssignments.sort((a, b) => a.dueDate.localeCompare(b.dueDate)));
+        setAnswerKeys(remoteKeys);
+        setSubmissions(remoteSubs);
+        setEvaluations(remoteEvals);
       } catch (err) {
         console.error('Error hydrating user account:', err);
         notify('Signed in, but cloud data sync hit an issue.', 'warning');
@@ -350,9 +703,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Execute pending post-login action (e.g., return directly to the doc & open Ask AI)
   useEffect(() => {
-    if (user && pendingAction) {
+    if (!authReady || !user) return;
+    if (pendingAction) {
       if (pendingAction.type === 'ask_ai') {
         setActiveDocId(pendingAction.docId);
         setActiveDocTab('chat');
@@ -361,10 +714,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPendingChatQuestion(pendingAction.question);
         }
       }
+      explicitAuthPendingRef.current = false;
       setPendingAction(null);
       setAuthModalOpen(false);
+    } else if (explicitAuthPendingRef.current) {
+      const shouldEnterDashboard = shouldNavigateAfterExplicitAuth({
+        hasUser: true,
+        explicitAuthPending: explicitAuthPendingRef.current,
+        currentView: viewRef.current,
+      });
+      explicitAuthPendingRef.current = false;
+      setAuthModalOpen(false);
+      if (shouldEnterDashboard) {
+        setView('dashboard');
+      }
     }
-  }, [user, pendingAction]);
+  }, [authReady, user, pendingAction, setView]);
 
   const toggleTheme = useCallback(() => {
     const next: 'light' | 'dark' = theme === 'dark' ? 'light' : 'dark';
@@ -398,7 +763,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         xpDelta,
         createdAt: new Date().toISOString(),
       };
-      setActivities((prev) => [entry, ...prev].slice(0, 40));
+      setActivities((prev) => [entry, ...prev].slice(0, 50));
       if (user) {
         saveActivity(user.uid, entry).catch(() => undefined);
       }
@@ -406,6 +771,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user]
   );
 
+  const pushNotification = useCallback(
+    async (item: Omit<AppNotification, 'id' | 'ownerId' | 'read' | 'createdAt'>) => {
+      const notif: AppNotification = {
+        ...item,
+        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        ownerId: user?.uid || 'guest',
+        read: false,
+        createdAt: new Date().toISOString(),
+      };
+      setNotifications((prev) => [notif, ...prev].slice(0, 50));
+      if (user) {
+        saveUserSubdoc(user.uid, 'notifications', notif.id, notif as unknown as Record<string, unknown>).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  const markNotificationRead = useCallback(
+    async (id: string) => {
+      let updatedItem: AppNotification | null = null;
+      setNotifications((prev) =>
+        prev.map((n) => {
+          if (n.id === id) {
+            updatedItem = { ...n, read: true };
+            return updatedItem;
+          }
+          return n;
+        })
+      );
+      if (user && updatedItem) {
+        saveUserSubdoc(user.uid, 'notifications', id, updatedItem as unknown as Record<string, unknown>).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    const nextList = notifications.map((n) => ({ ...n, read: true }));
+    setNotifications(nextList);
+    if (user) {
+      for (const n of notifications.filter((x) => !x.read)) {
+        saveUserSubdoc(user.uid, 'notifications', n.id, { ...n, read: true } as unknown as Record<string, unknown>).catch(() => undefined);
+      }
+    }
+  }, [notifications, user]);
+
+  const unreadNotificationsCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  // --- Documents ---
   const addDocument = useCallback(
     async (docItem: StudyDocument) => {
       const existingDup = documents.find((d) => d.contentHash === docItem.contentHash);
@@ -476,6 +893,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user]
   );
 
+  // --- Quizzes & Gamification ---
   const recordQuizCompletion = useCallback(
     async (params: {
       subjectId: string;
@@ -587,6 +1005,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           badges: newlyUnlocked,
         };
         setLevelUpEvent(levelUp);
+        pushNotification({
+          kind: 'achievement',
+          title: newlyUnlocked.length > 0 ? `Unlocked: ${newlyUnlocked[0].title}` : `Reached Level ${nextLevelInfo.current.level}!`,
+          body: `You are now ${nextLevelInfo.current.title} with ${nextTotalXp.toLocaleString()} XP.`,
+          targetView: 'achievements',
+        });
       }
 
       if (profile && user) {
@@ -626,9 +1050,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return { xpAwarded: xpResult.totalXp, isDuplicateSet, levelUp };
     },
-    [attempts, profile, user, pushActivity]
+    [attempts, profile, user, pushActivity, pushNotification]
   );
 
+  // --- Flashcards ---
   const saveFlashcards = useCallback(
     async (setItem: FlashcardSet) => {
       const normalized: FlashcardSet = {
@@ -662,12 +1087,279 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user, profile, flashcardSets]
   );
 
+  // --- Enrollments ---
+  const saveEnrollment = useCallback(
+    async (item: LearningEnrollment) => {
+      const normalized = { ...item, ownerId: user?.uid || 'guest', updatedAt: new Date().toISOString() };
+      setEnrollments((prev) => {
+        const exists = prev.some((e) => e.id === normalized.id);
+        return exists ? prev.map((e) => (e.id === normalized.id ? normalized : e)) : [normalized, ...prev];
+      });
+      if (user) {
+        saveUserSubdoc(user.uid, 'learningEnrollments', normalized.id, normalized as unknown as Record<string, unknown>).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  // --- YouTube ---
+  const saveYouTubeItem = useCallback(
+    async (item: YouTubeStudyItem) => {
+      const normalized = { ...item, ownerId: user?.uid || 'guest', updatedAt: new Date().toISOString() };
+      setYouTubeItems((prev) => {
+        const exists = prev.some((y) => y.id === normalized.id);
+        return exists ? prev.map((y) => (y.id === normalized.id ? normalized : y)) : [normalized, ...prev];
+      });
+      if (user) {
+        saveUserSubdoc(user.uid, 'youtubeTranscripts', normalized.id, {
+          ...normalized,
+          segments: normalized.segments.slice(0, 350),
+        } as unknown as Record<string, unknown>).catch(() => undefined);
+      }
+      pushActivity('youtube', `Studied video: ${normalized.title}`, 0);
+    },
+    [user, pushActivity]
+  );
+
+  const deleteYouTubeItem = useCallback(
+    async (id: string) => {
+      setYouTubeItems((prev) => prev.filter((y) => y.id !== id));
+      if (user) {
+        deleteUserSubdoc(user.uid, 'youtubeTranscripts', id).catch(() => undefined);
+      }
+      notify('Video study material removed.', 'info');
+    },
+    [user, notify]
+  );
+
+  // --- AI Tutor ---
+  const saveTutorSession = useCallback(
+    async (session: TutorChatSession) => {
+      const normalized = { ...session, ownerId: user?.uid || 'guest', updatedAt: new Date().toISOString() };
+      setTutorSessions((prev) => {
+        const exists = prev.some((t) => t.id === normalized.id);
+        return exists ? prev.map((t) => (t.id === normalized.id ? normalized : t)) : [normalized, ...prev];
+      });
+      if (user) {
+        saveUserSubdoc(user.uid, 'tutorChats', normalized.id, {
+          ...normalized,
+          messages: normalized.messages.slice(-40),
+        } as unknown as Record<string, unknown>).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  const deleteTutorSession = useCallback(
+    async (id: string) => {
+      setTutorSessions((prev) => prev.filter((t) => t.id !== id));
+      if (user) {
+        deleteUserSubdoc(user.uid, 'tutorChats', id).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  // --- Notes ---
+  const saveNote = useCallback(
+    async (note: NoteItem) => {
+      const normalized = { ...note, ownerId: user?.uid || 'guest', updatedAt: new Date().toISOString() };
+      setNotes((prev) => {
+        const exists = prev.some((n) => n.id === normalized.id);
+        return exists ? prev.map((n) => (n.id === normalized.id ? normalized : n)) : [normalized, ...prev];
+      });
+      if (user) {
+        saveUserSubdoc(user.uid, 'notes', normalized.id, normalized as unknown as Record<string, unknown>).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  const deleteNote = useCallback(
+    async (id: string) => {
+      setNotes((prev) => prev.filter((n) => n.id !== id));
+      if (user) {
+        deleteUserSubdoc(user.uid, 'notes', id).catch(() => undefined);
+      }
+      notify('Note deleted.', 'info');
+    },
+    [user, notify]
+  );
+
+  // --- Planner ---
+  const updatePlanner = useCallback(
+    async (next: StudyPlannerData) => {
+      const normalized: StudyPlannerData = {
+        ...next,
+        ownerId: user?.uid || 'guest',
+        updatedAt: new Date().toISOString(),
+      };
+      setPlanner(normalized);
+      if (user) {
+        saveStudyPlannerRemote(user.uid, normalized).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  // --- Classes, Assignments, Answer Keys, Submissions, Evaluations ---
+  const saveClass = useCallback(
+    async (room: ClassRoom) => {
+      const normalized = { ...room, updatedAt: new Date().toISOString() };
+      setClasses((prev) => {
+        const exists = prev.some((c) => c.id === normalized.id);
+        return exists ? prev.map((c) => (c.id === normalized.id ? normalized : c)) : [normalized, ...prev];
+      });
+      if (user) {
+        await saveClassRemote(normalized).catch(() => notify('Saved locally; cloud sync will retry.', 'warning'));
+      }
+    },
+    [user, notify]
+  );
+
+  const removeClass = useCallback(
+    async (classId: string) => {
+      setClasses((prev) => prev.filter((c) => c.id !== classId));
+      setAssignments((prev) => prev.filter((a) => a.classId !== classId));
+      if (user) {
+        await deleteClassRemote(classId).catch(() => undefined);
+      }
+      notify('Class removed.', 'info');
+    },
+    [user, notify]
+  );
+
+  const joinClassByCode = useCallback(
+    async (code: string) => {
+      const normalizedCode = code.trim().toUpperCase();
+      if (!normalizedCode) return { ok: false, message: 'Enter a valid class join code.' };
+      const localMatch = classes.find((c) => c.joinCode.toUpperCase() === normalizedCode);
+      const uid = user?.uid || 'guest';
+      const displayName = profile?.displayName || user?.displayName || 'Student';
+
+      let target = localMatch ?? (user ? await findClassByJoinCode(normalizedCode) : null);
+      if (!target) {
+        return { ok: false, message: `No class found with code "${normalizedCode}". Check with your teacher.` };
+      }
+      if (target.studentIds.includes(uid)) {
+        return { ok: true, message: `You are already enrolled in "${target.name}".`, classRoom: target };
+      }
+      const updated: ClassRoom = {
+        ...target,
+        studentIds: [...target.studentIds, uid],
+        studentNames: { ...(target.studentNames ?? {}), [uid]: displayName },
+        updatedAt: new Date().toISOString(),
+      };
+      setClasses((prev) => {
+        const exists = prev.some((c) => c.id === updated.id);
+        return exists ? prev.map((c) => (c.id === updated.id ? updated : c)) : [updated, ...prev];
+      });
+      if (user) {
+        await saveClassRemote(updated).catch(() => undefined);
+        const classAssignments = await fetchAssignmentsForClasses(user.uid, [updated.id]);
+        setAssignments((prev) => {
+          const map = new Map(prev.map((a) => [a.id, a]));
+          for (const a of classAssignments) map.set(a.id, a);
+          return Array.from(map.values()).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+        });
+      }
+      pushNotification({
+        kind: 'assignment',
+        title: `Joined ${updated.name}`,
+        body: `You are now enrolled in ${updated.subject}. Check your Assignments tab.`,
+        targetView: 'assignments',
+      });
+      return { ok: true, message: `Joined "${updated.name}"!`, classRoom: updated };
+    },
+    [classes, user, profile, pushNotification]
+  );
+
+  const saveAssignmentItem = useCallback(
+    async (item: Assignment) => {
+      const normalized = { ...item, updatedAt: new Date().toISOString() };
+      setAssignments((prev) => {
+        const exists = prev.some((a) => a.id === normalized.id);
+        const list = exists ? prev.map((a) => (a.id === normalized.id ? normalized : a)) : [normalized, ...prev];
+        return list.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+      });
+      if (user) {
+        await saveAssignmentRemote(normalized).catch(() => notify('Assignment saved locally; cloud sync pending.', 'warning'));
+      }
+    },
+    [user, notify]
+  );
+
+  const removeAssignmentItem = useCallback(
+    async (assignmentId: string) => {
+      setAssignments((prev) => prev.filter((a) => a.id !== assignmentId));
+      if (user) {
+        await deleteAssignmentRemote(assignmentId).catch(() => undefined);
+      }
+      notify('Assignment deleted.', 'info');
+    },
+    [user, notify]
+  );
+
+  const saveAnswerKeyItem = useCallback(
+    async (key: AnswerKey) => {
+      const normalized = { ...key, updatedAt: new Date().toISOString() };
+      setAnswerKeys((prev) => {
+        const exists = prev.some((k) => k.id === normalized.id);
+        return exists ? prev.map((k) => (k.id === normalized.id ? normalized : k)) : [normalized, ...prev];
+      });
+      if (user) {
+        await saveAnswerKeyRemote(normalized).catch(() => notify('Answer key saved locally; cloud sync pending.', 'warning'));
+      }
+    },
+    [user, notify]
+  );
+
+  const saveSubmissionItem = useCallback(
+    async (sub: AssignmentSubmission) => {
+      const normalized = { ...sub, updatedAt: new Date().toISOString() };
+      setSubmissions((prev) => {
+        const exists = prev.some((s) => s.id === normalized.id);
+        return exists ? prev.map((s) => (s.id === normalized.id ? normalized : s)) : [normalized, ...prev];
+      });
+      if (user) {
+        await saveSubmissionRemote(normalized).catch(() => notify('Submission saved locally; cloud sync pending.', 'warning'));
+      }
+      if (normalized.status === 'submitted') {
+        pushActivity('assignment', `Submitted assignment (${normalized.attemptNumber > 1 ? `Attempt ${normalized.attemptNumber}` : 'Submitted'})`, 0);
+      }
+    },
+    [user, notify, pushActivity]
+  );
+
+  const saveEvaluationItem = useCallback(
+    async (ev: AssignmentEvaluation) => {
+      const normalized = { ...ev, updatedAt: new Date().toISOString() };
+      setEvaluations((prev) => {
+        const exists = prev.some((e) => e.id === normalized.id);
+        return exists ? prev.map((e) => (e.id === normalized.id ? normalized : e)) : [normalized, ...prev];
+      });
+      if (user) {
+        await saveEvaluationRemote(normalized).catch(() => notify('Evaluation saved locally; cloud sync pending.', 'warning'));
+      }
+      if (normalized.status === 'approved_released') {
+        pushNotification({
+          kind: 'grade',
+          title: 'Evaluation Released',
+          body: `${normalized.studentName}: ${normalized.totalAwarded}/${normalized.totalMax} marks published.`,
+          targetView: 'evaluation',
+        });
+      }
+    },
+    [user, notify, pushNotification]
+  );
+
+  // --- Auth ---
   const openAuthModal = useCallback(
-    (message?: string, action?: PendingAuthAction) => {
+    (message?: string, action?: PendingAuthAction, mode: 'login' | 'signup' = 'login') => {
       setAuthModalMessage(
-        message ||
-          'Unlock AI-powered learning. Sign in to ask questions and explore your documents.'
+        message || 'Sign in to sync documents, assignments, YouTube notes, and AI tutoring across devices.'
       );
+      setAuthModalInitialMode(mode);
       setPendingAction(action ?? null);
       setAuthModalOpen(true);
     },
@@ -679,34 +1371,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const signInGoogle = useCallback(async () => {
-    await signInWithPopup(auth, googleProvider);
-    notify('Signed in with Google.', 'success');
+    explicitAuthPendingRef.current = true;
+    try {
+      await signInWithPopup(auth, googleProvider);
+      notify('Signed in with Google.', 'success');
+    } catch (err) {
+      explicitAuthPendingRef.current = false;
+      throw err;
+    }
   }, [notify]);
 
   const signInEmail = useCallback(
     async (email: string, password: string) => {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
-      notify('Welcome back to AI StudyMate.', 'success');
+      explicitAuthPendingRef.current = true;
+      try {
+        await signInWithEmailAndPassword(auth, email.trim(), password);
+        notify('Welcome back to AI StudyMate.', 'success');
+      } catch (err) {
+        explicitAuthPendingRef.current = false;
+        throw err;
+      }
     },
     [notify]
   );
 
   const signUpEmail = useCallback(
     async (name: string, email: string, password: string) => {
-      const trimmedName = name.trim();
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      if (trimmedName) {
-        await updateProfile(cred.user, { displayName: trimmedName });
-        const nextProfile = makeDefaultProfile(
-          { ...cred.user, displayName: trimmedName } as User,
-          guestThemeRef.current,
-          guestLanguageRef.current
-        );
-        setProfile(nextProfile);
-        await saveUserProfile(nextProfile).catch(() => undefined);
-        await syncLeaderboardEntry(nextProfile).catch(() => undefined);
+      explicitAuthPendingRef.current = true;
+      try {
+        const trimmedName = name.trim();
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        if (trimmedName) {
+          await updateProfile(cred.user, { displayName: trimmedName });
+          const nextProfile = makeDefaultProfile(
+            { ...cred.user, displayName: trimmedName } as User,
+            guestThemeRef.current,
+            guestLanguageRef.current
+          );
+          setProfile(nextProfile);
+          await saveUserProfile(nextProfile).catch(() => undefined);
+          await syncLeaderboardEntry(nextProfile).catch(() => undefined);
+        }
+        notify('Account created successfully.', 'success');
+      } catch (err) {
+        explicitAuthPendingRef.current = false;
+        throw err;
       }
-      notify('Account created successfully.', 'success');
     },
     [notify]
   );
@@ -720,8 +1430,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const logout = useCallback(async () => {
+    explicitAuthPendingRef.current = false;
     await signOut(auth);
     const freshGuest = loadGuestSnapshot();
+    const freshPlatform = loadPlatformGuestData();
     setProfile(null);
     setDocuments(freshGuest.documents);
     setActiveDocId(freshGuest.documents[0]?.id ?? null);
@@ -730,6 +1442,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setFlashcardSets(freshGuest.flashcardSets);
     setActivities(freshGuest.activities);
     setDailyRecords(freshGuest.dailyRecords);
+    setEnrollments(freshPlatform.enrollments);
+    setYouTubeItems(freshPlatform.youtubeItems);
+    setTutorSessions(freshPlatform.tutorSessions);
+    setNotes(freshPlatform.notes);
+    setPlanner(freshPlatform.planner);
+    setNotifications(freshPlatform.notifications);
+    setClasses(freshPlatform.classes);
+    setAssignments(freshPlatform.assignments);
+    setAnswerKeys(freshPlatform.answerKeys);
+    setSubmissions(freshPlatform.submissions);
+    setEvaluations(freshPlatform.evaluations);
+    unsavedGuardRef.current = null;
+    pendingNavActionRef.current = null;
+    subBackHandlerRef.current = null;
+    setBreadcrumbs(null);
+    setNavHistory([]);
+    setMobileNavOpen(false);
+    setViewState('landing');
+    try {
+      window.history.replaceState(
+        { view: 'landing' },
+        '',
+        `${window.location.pathname}${window.location.search}`
+      );
+    } catch {
+      // ignore
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     notify('Signed out.', 'info');
   }, [notify]);
 
@@ -739,6 +1479,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         Pick<
           UserProfile,
           | 'displayName'
+          | 'role'
+          | 'dailyGoalMinutes'
           | 'notificationsEnabled'
           | 'showOnLeaderboard'
           | 'selectedSubjects'
@@ -749,7 +1491,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ) => {
       if (patch.theme) setGuestTheme(patch.theme);
       if (patch.preferredLanguage) setGuestLanguage(patch.preferredLanguage);
-      if (!profile || !user) return;
+      if (patch.role) setGuestRole(patch.role);
+      if (!profile || !user) {
+        if (patch.role) notify(`Workspace mode set to ${patch.role}.`, 'info');
+        return;
+      }
       const updated: UserProfile = {
         ...profile,
         ...patch,
@@ -773,6 +1519,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setFlashcardSets([]);
     setActivities([]);
     setDailyRecords([]);
+    setEnrollments([]);
+    setYouTubeItems([]);
+    setTutorSessions([]);
+    setNotes([]);
+    setPlanner(makeDefaultPlanner('guest'));
+    setNotifications([]);
+    setClasses([]);
+    setAssignments([]);
+    setAnswerKeys([]);
+    setSubmissions([]);
+    setEvaluations([]);
     notify('Account and cloud data removed.', 'info');
   }, [user, notify]);
 
@@ -829,9 +1586,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         view,
         setView,
+        navHistory,
+        canGoBack,
+        goBack,
+        breadcrumbs,
+        setBreadcrumbs,
+        setSubBackHandler,
+        setUnsavedGuard,
+        unsavedPrompt,
+        confirmDiscardUnsaved,
+        cancelDiscardUnsaved,
+        sidebarCollapsed,
+        toggleSidebarCollapsed,
+        mobileNavOpen,
+        setMobileNavOpen,
+        notificationsOpen,
+        setNotificationsOpen,
         authReady,
         user,
         profile,
+        role,
         guestTheme,
         theme,
         toggleTheme,
@@ -853,6 +1627,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveFlashcards,
         activities,
         dailyRecords,
+        enrollments,
+        saveEnrollment,
+        youtubeItems,
+        saveYouTubeItem,
+        deleteYouTubeItem,
+        tutorSessions,
+        saveTutorSession,
+        deleteTutorSession,
+        notes,
+        saveNote,
+        deleteNote,
+        planner,
+        updatePlanner,
+        notifications,
+        unreadNotificationsCount,
+        pushNotification,
+        markNotificationRead,
+        markAllNotificationsRead,
+        classes,
+        saveClass,
+        removeClass,
+        joinClassByCode,
+        assignments,
+        saveAssignmentItem,
+        removeAssignmentItem,
+        answerKeys,
+        saveAnswerKeyItem,
+        submissions,
+        saveSubmissionItem,
+        evaluations,
+        saveEvaluationItem,
         quizPreset,
         launchQuizPreset: (preset) => {
           setQuizPreset(preset);
@@ -861,6 +1666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearQuizPreset: () => setQuizPreset(null),
         authModalOpen,
         authModalMessage,
+        authModalInitialMode,
         openAuthModal,
         closeAuthModal,
         signInGoogle,

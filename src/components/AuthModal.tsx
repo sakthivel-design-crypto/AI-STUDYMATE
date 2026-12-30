@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lock, Mail, User as UserIcon, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -28,6 +28,7 @@ export const AuthModal: React.FC = () => {
   const {
     authModalOpen,
     authModalMessage,
+    authModalInitialMode,
     closeAuthModal,
     signInGoogle,
     signInEmail,
@@ -35,13 +36,21 @@ export const AuthModal: React.FC = () => {
     resetPassword,
   } = useApp();
 
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [mode, setMode] = useState<AuthMode>(authModalInitialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+
+  useEffect(() => {
+    if (authModalOpen) {
+      setMode(authModalInitialMode);
+      setError('');
+      setInfo('');
+    }
+  }, [authModalOpen, authModalInitialMode]);
 
   if (!authModalOpen) return null;
 
