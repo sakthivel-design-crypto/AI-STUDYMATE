@@ -77,20 +77,33 @@ export async function processPdfFile(
     const pdfDoc = await loadingTask.promise;
     const totalPages = Math.min(pdfDoc.numPages, 250);
 
-    for (let i = 1; i <= totalPages; i++) {
-      const page = await pdfDoc.getPage(i);
-      const textContent = await page.getTextContent();
-      const pageText = textContent.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      pages.push({ pageNumber: i, text: pageText });
-      const pct = 22 + Math.round((i / totalPages) * 38);
+    // v15 speed: extract pages in parallel batches (pdf.js worker does
+    // the heavy lifting off the main thread), progress per batch.
+    pages = new Array(totalPages);
+    const BATCH = 4;
+    for (let start = 1; start <= totalPages; start += BATCH) {
+      const batch = Array.from(
+        { length: Math.min(BATCH, totalPages - start + 1) },
+        (_, k) => start + k
+      );
+      await Promise.all(
+        batch.map(async (i) => {
+          const page = await pdfDoc.getPage(i);
+          const textContent = await page.getTextContent();
+          const pageText = textContent.items
+            .map((item) => ('str' in item ? item.str : ''))
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          pages[i - 1] = { pageNumber: i, text: pageText };
+          page.cleanup?.();
+        })
+      );
+      const done = Math.min(totalPages, start + BATCH - 1);
       onProgress?.({
         stage: 'extracting',
-        percent: pct,
-        message: `Reading page ${i} of ${totalPages}…`,
+        percent: 22 + Math.round((done / totalPages) * 38),
+        message: `Reading page ${done} of ${totalPages}…`,
       });
     }
 

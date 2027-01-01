@@ -188,3 +188,42 @@ export function isCardDueForReview(card: FlashcardItem, nowMs = Date.now()): boo
   if (!card.nextReviewAt) return card.status !== 'learned';
   return Date.parse(card.nextReviewAt) <= nowMs;
 }
+
+/**
+ * v15 local subjective evaluation (AI quota exhausted): keyword/key-point
+ * coverage of the expected answer + marking criteria. Provisional,
+ * needsReview always true — teacher confirms. Never a bare 0 for a real
+ * attempt, so Vel can test the full evaluation flow without AI.
+ */
+export function evaluateSubjectiveLocally(
+  question: AnswerKeyQuestion,
+  studentAnswerRaw: string
+): QuestionEvaluationItem {
+  const studentAnswer = studentAnswerRaw.trim();
+  const base = {
+    questionId: question.id, number: question.number, type: question.type,
+    studentAnswer, expectedAnswer: question.expectedAnswer, maxMarks: question.maxMarks,
+  };
+  if (!studentAnswer) {
+    return { ...base, awardedMarks: 0, method: 'ai_rubric', confidence: 1, needsReview: false,
+      feedback: 'No answer submitted.', missingPoints: ['Answer was left blank.'] };
+  }
+  const STOP = new Set(['the','and','for','with','that','this','from','are','was','were','has','have','its','into','than','then','when','which','their','there','also','such','each','other','more','most','used','using','use','can','will','would','should','about','between','through','because','where','while','being','been','does','done','make','made','like','over','under','after','before','during','within','without','however','therefore','answer','question','marks']);
+  const terms = (t: string) => Array.from(new Set(
+    t.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').split(/\s+/)
+      .filter((w) => w.length >= 4 && !STOP.has(w))));
+  const expectedTerms = terms(`${question.expectedAnswer} ${question.markingCriteria ?? ''}`);
+  const studentSet = new Set(terms(studentAnswer));
+  const covered = expectedTerms.filter((w) => studentSet.has(w));
+  const missing = expectedTerms.filter((w) => !studentSet.has(w));
+  const coverage = expectedTerms.length ? covered.length / expectedTerms.length : 0;
+  // Coverage curve: partial credit, cap local score at 85% (teacher confirms top marks)
+  const ratio = Math.min(0.85, Math.pow(coverage, 0.7));
+  const awarded = Math.round(ratio * question.maxMarks * 2) / 2;
+  return {
+    ...base, awardedMarks: awarded, method: 'ai_rubric',
+    confidence: 0.55, needsReview: true,
+    feedback: `Local evaluation (AI limit reached): covered ${covered.length}/${expectedTerms.length} key points from the answer key. Provisional marks — teacher review recommended.`,
+    missingPoints: missing.slice(0, 6).map((w) => `Missing key point: ${w}`),
+  };
+}

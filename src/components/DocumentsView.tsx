@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { SectionScene } from './SectionScene';
 import {
   Check,
   Copy,
@@ -28,11 +29,11 @@ import {
 import {
   AiServiceError,
   requestDocumentChat,
-  requestEmbeddings,
   streamAiText,
 } from '../services/aiClient';
 import { FormattedProse } from './FormattedProse';
 import { VisualStudioModal } from './VisualStudioModal';
+import { NoteStudyActions } from './NoteStudyActions';
 
 const SUMMARY_MODES: Array<{ id: SummaryMode; label: string }> = [
   { id: 'quick', label: 'Quick Summary' },
@@ -124,9 +125,21 @@ export const DocumentsView: React.FC = () => {
     summaryAbortRef.current = controller;
 
     setSummaryBusy(true);
-    setSummaryStage('Connecting to AI...');
+    setSummaryStage('Local summary ready — AI improving it…');
     setSummaryDraft('');
     setSummaryError(null);
+    // v15 speed: instant local summary first (no waiting), AI result
+    // replaces it when it arrives; quota/offline keeps the local one.
+    if (!docItem.summaries[key] || docItem.summaries[key].source === 'local_fallback') {
+      const instantLocal = buildLocalExtractiveSummary(docItem.fileName, docItem.chunks, mode, language);
+      if (instantLocal.trim()) {
+        await saveSummaryForDoc(docItem.id, {
+          id: `${mode}_${language}`, mode, language,
+          content: instantLocal, source: 'local_fallback',
+          createdAt: docItem.summaries[key]?.createdAt || new Date().toISOString(),
+        });
+      }
+    }
 
     const excerptText = docItem.chunks
       .slice(0, 14)
@@ -228,16 +241,8 @@ export const DocumentsView: React.FC = () => {
         const result = await addDocument(newDoc);
         if (!result.duplicate) {
           setActiveDocTab('summary');
-          // Optional embedding pass (best effort; lexical retrieval still works if quota hit)
-          if (extracted.chunks.length > 0 && extracted.chunks.length <= 16) {
-            requestEmbeddings(extracted.chunks.map((c) => c.text.slice(0, 1000)))
-              .then((vecs) => {
-                vecs.forEach((v, i) => {
-                  if (newDoc.chunks[i]) newDoc.chunks[i].embedding = v;
-                });
-              })
-              .catch(() => undefined);
-          }
+          // v15: no auto-embedding on upload (burned Gemini quota);
+          // lexical retrieval handles document chat locally.
           await generateSummary(result.doc, 'quick', preferredLanguage);
         }
       } catch (err) {
@@ -317,16 +322,7 @@ export const DocumentsView: React.FC = () => {
     setChatBusy(true);
 
     try {
-      let queryVec: number[] | undefined;
-      if (activeDoc.chunks.some((c) => c.embedding && c.embedding.length > 0)) {
-        try {
-          const res = await requestEmbeddings([question]);
-          queryVec = res[0];
-        } catch {
-          queryVec = undefined;
-        }
-      }
-      const relevant = rankChunksForQuery(activeDoc.chunks, question, 4, queryVec);
+      const relevant = rankChunksForQuery(activeDoc.chunks, question, 4); // lexical only, no quota
       const reply = await requestDocumentChat({
         fileName: activeDoc.fileName,
         question,
@@ -343,8 +339,24 @@ export const DocumentsView: React.FC = () => {
         createdAt: new Date().toISOString(),
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to answer right now.';
-      setChatError(msg);
+      // v15 local fallback: answer from the document text itself so chat
+      // still works when AI quota is exhausted.
+      const relevant = rankChunksForQuery(activeDoc.chunks, question, 3);
+      if (relevant.length) {
+        await appendChatMessage(activeDoc.id, {
+          id: `msg_a_${Date.now()}`,
+          role: 'assistant',
+          content:
+            '_Local answer (AI limit reached) — from your document:_\n\n' +
+            relevant.map((c) => `- ${c.text.slice(0, 420).trim()} (p. ${c.pageStart})`).join('\n'),
+          style: answerStyle,
+          citations: relevant.map((c) => ({ fileName: activeDoc.fileName, pageStart: c.pageStart, pageEnd: c.pageEnd, excerpt: c.text.slice(0, 240) })),
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        const msg = err instanceof Error ? err.message : 'Unable to answer right now.';
+        setChatError(msg);
+      }
     } finally {
       setChatBusy(false);
     }
@@ -375,19 +387,20 @@ export const DocumentsView: React.FC = () => {
   return (
     <div className="space-y-8">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="section-banner card-3d rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <SectionScene view="documents" />
         <div>
-          <h1 className="font-display text-3xl font-bold text-slate-900 dark:text-white">
+          <h1 className="type-h1 font-display font-bold text-white">
             Document Workspace
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+          <p className="mt-1.5 type-body text-white/85">
             Upload any educational PDF for page-aware extraction, 12-mode summaries, and cited Q&amp;A.
           </p>
         </div>
         <button
           type="button"
           onClick={handleLoadSampleGuide}
-          className="no-print self-start sm:self-auto min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          className="no-print self-start sm:self-auto min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
         >
           Load Sample Study Guide
         </button>
@@ -407,7 +420,7 @@ export const DocumentsView: React.FC = () => {
         }}
         className={`no-print rounded-2xl border-2 border-dashed p-7 sm:p-9 text-center transition-colors ${
           dragging
-            ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30'
+            ? 'border-[color:var(--accent)] bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)]'
             : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
         }`}
       >
@@ -422,10 +435,10 @@ export const DocumentsView: React.FC = () => {
             e.target.value = '';
           }}
         />
-        <div className="mx-auto w-12 h-12 rounded-2xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+        <div className="mx-auto w-12 h-12 rounded-2xl icon-tile-3d flex items-center justify-center">
           <FileUp className="w-6 h-6" aria-hidden="true" />
         </div>
-        <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-slate-100">
+        <h2 className="font-display mt-4 text-base font-semibold text-slate-900 dark:text-slate-100">
           Drop one or more PDFs here
         </h2>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -434,7 +447,7 @@ export const DocumentsView: React.FC = () => {
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="mt-5 min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 transition-colors"
+          className="mt-5 min-h-[44px] inline-flex items-center gap-2 rounded-xl btn-theme px-5 py-2.5 text-sm font-semibold text-white transition-colors"
         >
           Browse PDF Files
         </button>
@@ -447,7 +460,7 @@ export const DocumentsView: React.FC = () => {
             </div>
             <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
               <div
-                className="h-full progress-sky transition-all duration-300"
+                className="h-full progress-theme transition-all duration-300"
                 style={{ width: `${progress.percent}%` }}
               />
             </div>
@@ -466,7 +479,7 @@ export const DocumentsView: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Document Library */}
           <aside className="no-print lg:col-span-4 space-y-2.5">
-            <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
+            <h2 className="font-display text-xs font-semibold text-slate-500 dark:text-slate-400 px-1">
               Library ({documents.length})
             </h2>
             {documents.map((d) => {
@@ -476,7 +489,7 @@ export const DocumentsView: React.FC = () => {
                   key={d.id}
                   className={`rounded-2xl border p-4 transition-colors flex items-start justify-between gap-3 ${
                     selected
-                      ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/25'
+                      ? 'border-[color:var(--accent)] bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)]'
                       : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
@@ -486,7 +499,7 @@ export const DocumentsView: React.FC = () => {
                     className="flex-1 text-left min-w-0"
                   >
                     <div className="flex items-center gap-2">
-                      <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                      <FileText className="w-4 h-4 theme-accent-text shrink-0" aria-hidden="true" />
                       <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {d.fileName}
                       </span>
@@ -500,7 +513,7 @@ export const DocumentsView: React.FC = () => {
                     type="button"
                     aria-label={`Delete ${d.fileName}`}
                     onClick={() => deleteDocument(d.id)}
-                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>
@@ -511,10 +524,10 @@ export const DocumentsView: React.FC = () => {
 
           {/* Active Document Workspace */}
           {activeDoc && (
-            <div className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="card-theme lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div className="no-print flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
                 <div className="min-w-0">
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                     {activeDoc.fileName}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -543,7 +556,7 @@ export const DocumentsView: React.FC = () => {
                           }
                           setActiveDocTab(tab.id);
                         }}
-                        className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                           active
                             ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -577,7 +590,7 @@ export const DocumentsView: React.FC = () => {
                             setSummaryMode(next);
                             generateSummary(activeDoc, next, preferredLanguage);
                           }}
-                          className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3.5 pr-9 text-xs font-medium text-slate-900 dark:text-slate-100"
+                          className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3.5 pr-9 text-sm font-medium text-slate-900 dark:text-slate-100"
                         >
                           {SUMMARY_MODES.map((m) => (
                             <option key={m.id} value={m.id}>
@@ -597,7 +610,7 @@ export const DocumentsView: React.FC = () => {
                             setPreferredLanguage(lang);
                             generateSummary(activeDoc, summaryMode, lang);
                           }}
-                          className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3.5 pr-9 text-xs font-medium text-slate-900 dark:text-slate-100"
+                          className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3.5 pr-9 text-sm font-medium text-slate-900 dark:text-slate-100"
                         >
                           {LANGUAGES.map((l) => (
                             <option key={l.id} value={l.id}>
@@ -612,7 +625,7 @@ export const DocumentsView: React.FC = () => {
                           <button
                             type="button"
                             onClick={stopSummaryStream}
-                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#E63946] px-3 text-xs font-semibold text-white hover:opacity-90 whitespace-nowrap cursor-pointer"
+                            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-[#E63946] px-3 text-xs font-semibold text-white hover:opacity-90 whitespace-nowrap cursor-pointer"
                           >
                             <Square className="w-3 h-3" aria-hidden="true" />
                             Stop
@@ -621,7 +634,7 @@ export const DocumentsView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => generateSummary(activeDoc, summaryMode, preferredLanguage, true)}
-                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
                           >
                             <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                             Regenerate
@@ -631,7 +644,7 @@ export const DocumentsView: React.FC = () => {
                           type="button"
                           disabled={!currentSummary}
                           onClick={handleCopySummary}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                         >
                           {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                           {copied ? 'Copied' : 'Copy'}
@@ -640,7 +653,7 @@ export const DocumentsView: React.FC = () => {
                           type="button"
                           disabled={!currentSummary}
                           onClick={handleDownloadSummary}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5" aria-hidden="true" />
                           Download
@@ -649,7 +662,7 @@ export const DocumentsView: React.FC = () => {
                           type="button"
                           disabled={!currentSummary}
                           onClick={() => window.print()}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                         >
                           <Printer className="w-3.5 h-3.5" aria-hidden="true" />
                           Print
@@ -657,7 +670,7 @@ export const DocumentsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setVisualMode('mindmap')}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#75CFF0] bg-[#DFF5FF]/80 dark:bg-[#123B56] px-2.5 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#B7E8F8]/70 whitespace-nowrap cursor-pointer"
+                          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] px-2.5 text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer"
                         >
                           <Network className="w-3.5 h-3.5" aria-hidden="true" />
                           Mind Map
@@ -665,11 +678,22 @@ export const DocumentsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setVisualMode('flowchart')}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#75CFF0] bg-[#DFF5FF]/80 dark:bg-[#123B56] px-2.5 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#B7E8F8]/70 whitespace-nowrap cursor-pointer"
+                          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] px-2.5 text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer"
                         >
                           <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
                           Flowchart
                         </button>
+                        {activeDoc && (
+                          <NoteStudyActions
+                            title={activeDoc.fileName.replace(/\.[^.]+$/, '')}
+                            text={
+                              currentSummary?.content ||
+                              activeDoc.chunks.map((c) => c.text).join('\n').slice(0, 14000)
+                            }
+                            sourceType="document"
+                            sourceId={activeDoc.id}
+                          />
+                        )}
                       </div>
                     </div>
                   </div>
@@ -682,7 +706,7 @@ export const DocumentsView: React.FC = () => {
                       <div className="min-w-0 flex-1">
                         <p className="font-semibold">
                           {summaryError.code === 'QUOTA_EXHAUSTED'
-                            ? 'AI Quota Reached — Showing Grounded Local Summary'
+                            ? 'AI limit mudinjiduchu — Local Summary kaatren (test pannalam)'
                             : 'AI Service Notice — Showing Grounded Local Summary'}
                         </p>
                         <p className="mt-1 opacity-90">{summaryError.message}</p>
@@ -701,7 +725,7 @@ export const DocumentsView: React.FC = () => {
                     {summaryBusy ? (
                       summaryDraft ? (
                         <div className="space-y-3">
-                          <div className="flex items-center gap-2 text-xs text-[#0D78AD] dark:text-[#75CFF0] font-semibold">
+                          <div className="flex items-center gap-2 text-xs theme-accent-text font-semibold">
                             <Sparkles className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
                             <span>{summaryStage || 'Streaming summary...'}</span>
                           </div>
@@ -709,7 +733,7 @@ export const DocumentsView: React.FC = () => {
                         </div>
                       ) : (
                         <div className="space-y-3">
-                          <p className="text-xs font-medium text-[#0D78AD] dark:text-[#75CFF0]">
+                          <p className="text-xs font-medium theme-accent-text">
                             {summaryStage || 'Connecting to AI...'}
                           </p>
                           <div className="space-y-3 animate-pulse">
@@ -728,7 +752,7 @@ export const DocumentsView: React.FC = () => {
                             {LANGUAGES.find((l) => l.id === currentSummary.language)?.label}
                           </span>
                           <span>
-                            {currentSummary.source === 'ai' ? 'AI-generated from PDF' : 'Local extractive fallback'}
+                            {currentSummary.source === 'ai' ? 'AI-generated from PDF' : 'Local summary (AI limit)'}
                           </span>
                         </div>
                         <FormattedProse content={currentSummary.content} />
@@ -741,7 +765,7 @@ export const DocumentsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => generateSummary(activeDoc, summaryMode, preferredLanguage)}
-                          className="mt-4 min-h-[42px] rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                          className="mt-4 min-h-[44px] rounded-xl btn-theme px-5 py-2 text-xs font-semibold text-white"
                         >
                           Generate Summary
                         </button>
@@ -779,7 +803,7 @@ export const DocumentsView: React.FC = () => {
                   <div className="flex-1 overflow-y-auto p-5 space-y-4">
                     {activeDoc.messages.length === 0 ? (
                       <div className="h-full flex flex-col items-center justify-center text-center px-4">
-                        <MessageSquare className="w-8 h-8 text-blue-600/70 dark:text-blue-400/70 mb-3" aria-hidden="true" />
+                        <MessageSquare className="w-8 h-8 theme-accent-text mb-3" aria-hidden="true" />
                         <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                           Ask anything about {activeDoc.fileName}
                         </p>
@@ -796,7 +820,7 @@ export const DocumentsView: React.FC = () => {
                           <div
                             className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                               m.role === 'user'
-                                ? 'bg-blue-600 text-white'
+                                ? 'btn-theme text-white'
                                 : 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100'
                             }`}
                           >
@@ -811,7 +835,7 @@ export const DocumentsView: React.FC = () => {
                               {m.citations.map((cit, idx) => (
                                 <div
                                   key={idx}
-                                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-600 dark:text-slate-400"
+                                  className="card-theme card-3d rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-600 dark:text-slate-400"
                                 >
                                   <p className="font-medium text-slate-800 dark:text-slate-200 font-mono">
                                     {cit.fileName} · p. {cit.pageStart}
@@ -839,7 +863,7 @@ export const DocumentsView: React.FC = () => {
 
                   <form
                     onSubmit={handleAskQuestion}
-                    className="border-t border-slate-200 dark:border-slate-800 p-3 flex items-center gap-2"
+                    className="sticky bottom-[calc(5.75rem+env(safe-area-inset-bottom))] lg:bottom-4 z-30 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/97 dark:bg-slate-900/97 shadow-[0_-8px_30px_rgba(15,23,42,0.16)] p-3 flex items-center gap-2"
                   >
                     <label htmlFor="doc-chat-input" className="sr-only">
                       Ask a question about this document
@@ -850,13 +874,13 @@ export const DocumentsView: React.FC = () => {
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
                       placeholder="e.g., What is data preprocessing?"
-                      className="flex-1 min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="flex-1 min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[color:var(--accent)]"
                     />
                     <button
                       type="submit"
                       disabled={chatBusy}
                       aria-label="Send question"
-                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl btn-theme text-white transition-colors disabled:opacity-50"
                     >
                       <Send className="w-4 h-4" aria-hidden="true" />
                     </button>
@@ -887,7 +911,7 @@ export const DocumentsView: React.FC = () => {
           )}
         </div>
       ) : (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
+        <div className="empty-state card-theme card-3d rounded-3xl p-8 text-center sm:p-10">
           <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
             Your document library is empty
           </p>

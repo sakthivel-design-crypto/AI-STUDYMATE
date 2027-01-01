@@ -1,6 +1,12 @@
 import { jsPDF } from 'jspdf';
 import type { GeneratedAnswerItem, GeneratedQuestionItem, TranscriptSegment } from '../types';
 import { formatTimestamp } from './youtubeUtils';
+import {
+  NOTO_TAMIL_FONT_FAMILY,
+  ensureBrowserTamilFont,
+  registerNotoSansTamil,
+  tamilFontFaceCss,
+} from './pdfFonts';
 
 export interface TranscriptPdfMeta {
   url?: string;
@@ -883,3 +889,583 @@ export async function exportNotePdf(
   return 'pdf';
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Important Q&A PDF (YouTube) + diagram PDF/PNG                       */
+/*                                                                     */
+/* Tamil correctness: pages are rasterised on canvas so the browser's */
+/* HarfBuzz shaping renders Tamil vowel signs/pull correctly (jsPDF   */
+/* text alone misplaces them). The embedded Noto Sans Tamil TTF is    */
+/* replayed as an invisible text layer so the PDF stays searchable.   */
+/* See pdfFonts.ts.                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Structural copy of the ImportantQASet shape (src/utils/importantQA.ts).
+ * Declared locally so this module compiles before/without that file;
+ * objects from importantQA.ts are structurally compatible.
+ */
+export type ImportantQALanguage = 'english' | 'tamil' | 'simple_english';
+export type ImportantQAMarks = 1 | 2 | 5 | 16;
+
+export interface ImportantQAItem {
+  id: string;
+  marks: number;
+  question: string;
+  answer: string;
+  points?: string[];
+  sections?: { heading: string; body: string }[];
+  timestampSec?: number;
+  topic?: string;
+  keywords: string[];
+}
+
+export interface ImportantQASet {
+  subject: string;
+  language: ImportantQALanguage;
+  source: string;
+  groups: Record<ImportantQAMarks, ImportantQAItem[]>;
+  generatedAt: string;
+}
+
+export const IMPORTANT_QA_MARKS: ImportantQAMarks[] = [1, 2, 5, 16];
+
+export function marksSectionLabel(marks: number, language: ImportantQALanguage): string {
+  if (language === 'tamil') return `${marks} மதிப்பெண் வினாக்கள்`;
+  return `${marks} Mark${marks === 1 ? '' : 's'} Questions`;
+}
+
+export function importantQALanguageLabel(language: ImportantQALanguage): string {
+  if (language === 'tamil') return 'தமிழ் (Tamil)';
+  if (language === 'simple_english') return 'Simple English';
+  return 'English';
+}
+
+export function importantQACounts(qaSet: ImportantQASet): { marks: ImportantQAMarks; count: number }[] {
+  return IMPORTANT_QA_MARKS.map((marks) => ({ marks, count: qaSet.groups?.[marks]?.length ?? 0 }));
+}
+
+export function importantQATotalCount(qaSet: ImportantQASet): number {
+  return importantQACounts(qaSet).reduce((sum, g) => sum + g.count, 0);
+}
+
+export function buildImportantQAFileName(title: string, fileName?: string): string {
+  const base = sanitizeFileName((fileName || '').replace(/\.pdf$/i, '') || `${title}_important_qa`);
+  return `${base}.pdf`;
+}
+
+/**
+ * Word-wraps text using a caller-supplied measure function (canvas
+ * measureText in the browser, a stub in tests). Long unbroken tokens are
+ * hard-split so nothing overflows the page.
+ */
+export function wrapTextLines(
+  text: string,
+  maxWidth: number,
+  measure: (s: string) => number
+): string[] {
+  const lines: string[] = [];
+  for (const para of (text || '').split('\n')) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      lines.push('');
+      continue;
+    }
+    let current = '';
+    for (const word of trimmed.split(/\s+/)) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (measure(candidate) <= maxWidth) {
+        current = candidate;
+        continue;
+      }
+      if (current) lines.push(current);
+      if (measure(word) <= maxWidth) {
+        current = word;
+      } else {
+        // Split by grapheme cluster so Tamil vowel signs / pulli are
+        // never separated from their base letter at a line break.
+        const graphemes =
+          typeof Intl !== 'undefined' && 'Segmenter' in Intl
+            ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(word), (s) => s.segment)
+            : Array.from(word);
+        let chunk = '';
+        for (const ch of graphemes) {
+          if (measure(chunk + ch) <= maxWidth) {
+            chunk += ch;
+          } else {
+            if (chunk) lines.push(chunk);
+            chunk = ch;
+          }
+        }
+        current = chunk;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines.length ? lines : [''];
+}
+
+interface QaTextRun {
+  text: string;
+  x: number;
+  y: number;
+  size: number;
+  bold: boolean;
+}
+
+interface QaPage {
+  canvas: HTMLCanvasElement;
+  runs: QaTextRun[];
+}
+
+const QA_FONT = '"Noto Sans Tamil", "Manrope", "Noto Sans", system-ui, sans-serif';
+const ROSE = '#E11D48';
+const ROSE_DARK = '#9F1239';
+const INK = '#1F2430';
+const MUTED = '#5B6472';
+
+/**
+ * Downloads the Important Questions & Answers set (1/2/5/16 marks) plus
+ * optional notes as a formatted A4 PDF. Tamil renders in proper script
+ * (canvas shaping + embedded Noto Sans Tamil text layer); if the font
+ * fetch fails the PDF is still produced, just without selectable text.
+ */
+export async function exportImportantQAPdf(params: {
+  title: string;
+  videoUrl?: string;
+  author?: string;
+  qaSet: ImportantQASet;
+  notes?: string;
+  fileName?: string;
+}): Promise<void> {
+  const { qaSet } = params;
+  const tamil = qaSet.language === 'tamil';
+  await ensureBrowserTamilFont();
+
+  const PAGE_W = 1240; // A4 @150dpi
+  const PAGE_H = 1754;
+  const MARGIN = 88;
+  const MAX_W = PAGE_W - MARGIN * 2;
+  const BOTTOM = PAGE_H - 104;
+
+  const pages: QaPage[] = [];
+  let page!: QaPage;
+  let ctx!: CanvasRenderingContext2D;
+  let y = 0;
+
+  const newPage = (first = false) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = PAGE_W;
+    canvas.height = PAGE_H;
+    ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+    if (!first) {
+      ctx.fillStyle = ROSE;
+      ctx.fillRect(0, 0, PAGE_W, 12);
+    }
+    page = { canvas, runs: [] };
+    pages.push(page);
+    y = first ? 0 : 84;
+  };
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > BOTTOM) newPage();
+  };
+
+  const setFont = (size: number, weight: 400 | 600 | 700) => {
+    ctx.font = `${weight} ${size}px ${QA_FONT}`;
+  };
+
+  const drawLine = (text: string, x: number, baseline: number, size: number, weight: 400 | 600 | 700, color: string) => {
+    setFont(size, weight);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, baseline);
+    if (text.trim()) page.runs.push({ text, x, y: baseline, size, bold: weight >= 600 });
+  };
+
+  const drawWrapped = (
+    text: string,
+    opts: { size?: number; weight?: 400 | 600 | 700; color?: string; indent?: number; lineHeight?: number; spaceAfter?: number } = {}
+  ) => {
+    const size = opts.size ?? 24;
+    const weight = opts.weight ?? 400;
+    const indent = opts.indent ?? 0;
+    const lh = opts.lineHeight ?? Math.round(size * 1.45);
+    setFont(size, weight);
+    const lines = wrapTextLines(text, MAX_W - indent, (s) => ctx.measureText(s).width);
+    for (const line of lines) {
+      if (!line) {
+        y += Math.round(lh * 0.6);
+        continue;
+      }
+      ensureSpace(lh);
+      drawLine(line, MARGIN + indent, y + size, size, weight, opts.color ?? INK);
+      y += lh;
+    }
+    y += opts.spaceAfter ?? 0;
+  };
+
+  const drawBullet = (text: string, indent = 16) => {
+    const size = 23;
+    const lh = 34;
+    setFont(size, 400);
+    const lines = wrapTextLines(text, MAX_W - indent - 30, (s) => ctx.measureText(s).width);
+    lines.forEach((line, i) => {
+      if (!line) return;
+      ensureSpace(lh);
+      if (i === 0) drawLine('•', MARGIN + indent, y + size, size, 700, ROSE);
+      drawLine(line, MARGIN + indent + 30, y + size, size, 400, INK);
+      y += lh;
+    });
+  };
+
+  const drawBadge = (text: string) => {
+    ensureSpace(112); // badge + at least ~2 lines of the first question
+    setFont(25, 700);
+    const w = Math.min(ctx.measureText(text).width + 44, MAX_W);
+    const grad = ctx.createLinearGradient(MARGIN, y, MARGIN + w, y + 50);
+    grad.addColorStop(0, ROSE);
+    grad.addColorStop(1, ROSE_DARK);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.roundRect(MARGIN, y, w, 50, 14);
+    ctx.fill();
+    drawLine(text, MARGIN + 22, y + 35, 25, 700, '#FFFFFF');
+    y += 72;
+  };
+
+  /* ---- Cover header band ---- */
+  newPage(true);
+  setFont(40, 700);
+  const titleLines = wrapTextLines(params.title || 'Important Questions', MAX_W, (s) => ctx.measureText(s).width);
+  const bandH = 64 + titleLines.length * 50 + 44 + 34;
+  const bandGrad = ctx.createLinearGradient(0, 0, PAGE_W, bandH);
+  bandGrad.addColorStop(0, ROSE);
+  bandGrad.addColorStop(1, ROSE_DARK);
+  ctx.fillStyle = bandGrad;
+  ctx.fillRect(0, 0, PAGE_W, bandH);
+  let by = 58;
+  drawLine(
+    tamil ? 'AI StudyMate • YouTube கற்றல்' : 'AI StudyMate • YouTube Learning',
+    MARGIN, by, 21, 600, 'rgba(255,255,255,0.85)'
+  );
+  by += 18;
+  for (const line of titleLines) {
+    by += 50;
+    drawLine(line, MARGIN, by, 40, 700, '#FFFFFF');
+  }
+  by += 42;
+  drawLine(
+    tamil ? 'முக்கிய வினாக்கள் & விடைகள்' : 'Important Questions & Answers',
+    MARGIN, by, 26, 600, 'rgba(255,255,255,0.95)'
+  );
+  y = bandH + 44;
+
+  /* ---- Meta ---- */
+  const dateStr = new Date(qaSet.generatedAt || Date.now()).toLocaleDateString(
+    tamil ? 'ta-IN' : 'en-IN',
+    { day: 'numeric', month: 'short', year: 'numeric' }
+  );
+  const meta: string[] = [
+    params.author ? `${tamil ? 'சேனல்' : 'Channel'}: ${params.author}` : '',
+    params.videoUrl ? `${tamil ? 'வீடியோ' : 'Video'}: ${params.videoUrl}` : '',
+    `${tamil ? 'பாடம்' : 'Subject'}: ${qaSet.subject || '-'}   •   ${tamil ? 'மொழி' : 'Language'}: ${importantQALanguageLabel(qaSet.language)}`,
+    `${tamil ? 'தேதி' : 'Date'}: ${dateStr}${qaSet.source ? `   •   ${tamil ? 'மூலம்' : 'Source'}: ${qaSet.source}` : ''}`,
+  ].filter(Boolean);
+  for (const line of meta) {
+    drawWrapped(line, { size: 21, color: MUTED, lineHeight: 30 });
+  }
+  y += 14;
+
+  /* ---- Summary counts ---- */
+  const counts = importantQACounts(qaSet);
+  const total = importantQATotalCount(qaSet);
+  ensureSpace(64 + counts.length * 32 + 30);
+  const boxH = 58 + counts.length * 32 + 40;
+  ctx.fillStyle = '#FFF1F2';
+  ctx.strokeStyle = '#FECDD3';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(MARGIN, y, MAX_W, boxH, 16);
+  ctx.fill();
+  ctx.stroke();
+  y += 16;
+  drawLine(tamil ? 'சுருக்கம்' : 'Summary', MARGIN + 26, y + 26, 25, 700, ROSE_DARK);
+  y += 52;
+  for (const { marks, count } of counts) {
+    drawLine(
+      `${marksSectionLabel(marks, qaSet.language)} — ${count}`,
+      MARGIN + 26, y + 22, 22, 400, INK
+    );
+    y += 32;
+  }
+  drawLine(
+    `${tamil ? 'மொத்த வினாக்கள்' : 'Total Questions'} — ${total}`,
+    MARGIN + 26, y + 22, 22, 700, ROSE_DARK
+  );
+  y += 58;
+
+  /* ---- Q&A sections ---- */
+  for (const marks of IMPORTANT_QA_MARKS) {
+    const items = qaSet.groups?.[marks] ?? [];
+    if (!items.length) continue;
+    drawBadge(`${marksSectionLabel(marks, qaSet.language)} (${items.length})`);
+    items.forEach((item, idx) => {
+      ensureSpace(96); // keep question heading with start of answer
+      drawWrapped(`Q${idx + 1}. ${item.question}`, { size: 25, weight: 700, color: INK, lineHeight: 36, spaceAfter: 2 });
+      const sub = [
+        item.topic ? `${tamil ? 'தலைப்பு' : 'Topic'}: ${item.topic}` : '',
+        typeof item.timestampSec === 'number' ? `[${formatTimestamp(item.timestampSec)}]` : '',
+      ].filter(Boolean).join('   •   ');
+      if (sub) drawWrapped(sub, { size: 20, color: MUTED, lineHeight: 28, spaceAfter: 4 });
+      drawWrapped(tamil ? 'விடை:' : 'Answer:', { size: 21, weight: 700, color: ROSE, lineHeight: 30, spaceAfter: 2 });
+      if (item.answer?.trim()) {
+        drawWrapped(item.answer, { size: 23, lineHeight: 34, indent: 10, spaceAfter: 6 });
+      }
+      for (const section of item.sections ?? []) {
+        ensureSpace(72);
+        drawWrapped(section.heading, { size: 23, weight: 700, color: ROSE_DARK, indent: 10, lineHeight: 33, spaceAfter: 2 });
+        drawWrapped(section.body, { size: 23, lineHeight: 34, indent: 10, spaceAfter: 6 });
+      }
+      if (item.points?.length) {
+        drawWrapped(tamil ? 'முக்கிய குறிப்புகள்:' : 'Key Points:', {
+          size: 21, weight: 700, color: ROSE_DARK, indent: 10, lineHeight: 30, spaceAfter: 2,
+        });
+        for (const point of item.points) drawBullet(point, 18);
+        y += 4;
+      }
+      if (item.keywords?.length) {
+        drawWrapped(`${tamil ? 'முக்கிய சொற்கள்' : 'Keywords'}: ${item.keywords.join(', ')}`, {
+          size: 20, color: MUTED, indent: 10, lineHeight: 28, spaceAfter: 4,
+        });
+      }
+      y += 18;
+      ensureSpace(24);
+      ctx.strokeStyle = '#F3E8EA';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(MARGIN, y);
+      ctx.lineTo(PAGE_W - MARGIN, y);
+      ctx.stroke();
+      y += 24;
+    });
+    y += 10;
+  }
+
+  /* ---- Notes ---- */
+  if (params.notes?.trim()) {
+    drawBadge(tamil ? 'குறிப்புகள்' : 'Notes');
+    for (const raw of params.notes.split('\n')) {
+      const line = raw.trim();
+      if (!line) {
+        y += 12;
+      } else if (/^#{1,3}\s+/.test(line)) {
+        ensureSpace(64);
+        drawWrapped(line.replace(/^#+\s*/, ''), { size: 25, weight: 700, color: ROSE_DARK, lineHeight: 35, spaceAfter: 4 });
+      } else if (/^[-*•]\s+/.test(line)) {
+        drawBullet(line.replace(/^[-*•]\s*/, ''), 8);
+      } else {
+        drawWrapped(line, { size: 23, lineHeight: 34, spaceAfter: 6 });
+      }
+    }
+  }
+
+  /* ---- Footers + assemble PDF with invisible Tamil text layer ---- */
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pdfW = doc.internal.pageSize.getWidth();
+  const pdfH = doc.internal.pageSize.getHeight();
+  const scale = pdfW / PAGE_W;
+  const fontEmbedded = await registerNotoSansTamil(doc);
+
+  pages.forEach((p, idx) => {
+    const pCtx = p.canvas.getContext('2d')!;
+    pCtx.strokeStyle = '#FECDD3';
+    pCtx.lineWidth = 2;
+    pCtx.beginPath();
+    pCtx.moveTo(MARGIN, PAGE_H - 66);
+    pCtx.lineTo(PAGE_W - MARGIN, PAGE_H - 66);
+    pCtx.stroke();
+    pCtx.font = `500 19px ${QA_FONT}`;
+    pCtx.fillStyle = '#9AA3B2';
+    const footer = `AI StudyMate • ${tamil ? 'பக்கம்' : 'Page'} ${idx + 1} / ${pages.length}`;
+    pCtx.fillText(footer, (PAGE_W - pCtx.measureText(footer).width) / 2, PAGE_H - 36);
+    p.runs.push({ text: footer, x: MARGIN, y: PAGE_H - 36, size: 19, bold: false });
+
+    if (idx > 0) doc.addPage();
+    doc.addImage(p.canvas.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, pdfW, pdfH, undefined, 'FAST');
+    if (fontEmbedded) {
+      for (const run of p.runs) {
+        doc.setFont(NOTO_TAMIL_FONT_FAMILY, run.bold ? 'bold' : 'normal');
+        doc.setFontSize(run.size * scale);
+        doc.text(run.text, run.x * scale, run.y * scale, { renderingMode: 'invisible' });
+      }
+    }
+  });
+
+  doc.save(buildImportantQAFileName(params.title, params.fileName));
+}
+
+/* ---- Diagram (flowchart / mindmap) export ---- */
+
+const SVG_STYLE_PROPS = [
+  'fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-dasharray',
+  'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-size',
+  'font-weight', 'font-style', 'text-anchor', 'letter-spacing',
+];
+
+function inlineSvgStyles(source: Element, clone: Element): void {
+  const computed = window.getComputedStyle(source);
+  const style = SVG_STYLE_PROPS.map((p) => `${p}:${computed.getPropertyValue(p)}`).join(';');
+  clone.setAttribute('style', style);
+  Array.from(source.children).forEach((child, i) => {
+    const cloneChild = clone.children[i];
+    if (cloneChild) inlineSvgStyles(child, cloneChild);
+  });
+}
+
+function svgDimensions(svg: SVGSVGElement): { width: number; height: number } {
+  const vb = svg.viewBox?.baseVal;
+  if (vb && vb.width > 0 && vb.height > 0) return { width: vb.width, height: vb.height };
+  const w = parseFloat(svg.getAttribute('width') || '');
+  const h = parseFloat(svg.getAttribute('height') || '');
+  if (w > 0 && h > 0) return { width: w, height: h };
+  const rect = svg.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) return { width: rect.width, height: rect.height };
+  return { width: 1200, height: 760 };
+}
+
+/**
+ * Rasterises an SVG diagram at 2x on a white background. Computed styles
+ * are inlined (page CSS does not travel into SVG-as-image) and the Noto
+ * Sans Tamil @font-face is embedded so Tamil labels shape correctly.
+ */
+async function svgToCanvas(svgElement: SVGSVGElement): Promise<HTMLCanvasElement | null> {
+  try {
+    const { width, height } = svgDimensions(svgElement);
+    const clone = svgElement.cloneNode(true) as SVGSVGElement;
+    inlineSvgStyles(svgElement, clone);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(width));
+    clone.setAttribute('height', String(height));
+    if (!clone.getAttribute('viewBox')) clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+    const fontCss = await tamilFontFaceCss();
+    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    styleEl.textContent = `${fontCss}\ntext{font-family:'Noto Sans Tamil',sans-serif;}`;
+    clone.insertBefore(styleEl, clone.firstChild);
+
+    const serialized = new XMLSerializer().serializeToString(clone);
+    const url = URL.createObjectURL(new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' }));
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = reject;
+        image.src = url;
+      });
+      const scale = width > 1600 ? 1.5 : 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch (err) {
+    console.warn('[AI StudyMate] Diagram rasterisation failed.', err);
+    return null;
+  }
+}
+
+function triggerDownload(href: string, fileName: string): void {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+/** Downloads an SVG diagram (flowchart/mindmap) as a PNG. False on failure. */
+export async function downloadSvgAsPng(svgElement: SVGSVGElement, fileName: string): Promise<boolean> {
+  if (!svgElement) return false;
+  const canvas = await svgToCanvas(svgElement);
+  if (!canvas) return false;
+  const base = sanitizeFileName(fileName.replace(/\.png$/i, '')) || 'diagram';
+  triggerDownload(canvas.toDataURL('image/png'), `${base}.png`);
+  return true;
+}
+
+/**
+ * Downloads an SVG diagram as a one-page A4 PDF with a rose title band
+ * (canvas-drawn, so a Tamil title renders correctly). Returns false when
+ * there is no element or rasterisation fails.
+ */
+export async function exportDiagramPdf(params: {
+  title: string;
+  svgElement: SVGSVGElement | null;
+  fileName?: string;
+}): Promise<boolean> {
+  if (!params.svgElement) return false;
+  await ensureBrowserTamilFont();
+  const diagram = await svgToCanvas(params.svgElement);
+  if (!diagram) return false;
+
+  const landscape = diagram.width >= diagram.height;
+  const PAGE_W = landscape ? 1754 : 1240;
+  const PAGE_H = landscape ? 1240 : 1754;
+  const canvas = document.createElement('canvas');
+  canvas.width = PAGE_W;
+  canvas.height = PAGE_H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+
+  const bandH = 120;
+  const grad = ctx.createLinearGradient(0, 0, PAGE_W, bandH);
+  grad.addColorStop(0, ROSE);
+  grad.addColorStop(1, ROSE_DARK);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, PAGE_W, bandH);
+  ctx.font = `700 34px ${QA_FONT}`;
+  ctx.fillStyle = '#FFFFFF';
+  const title = params.title || 'Diagram';
+  const titleLines = wrapTextLines(title, PAGE_W - 160, (s) => ctx.measureText(s).width).slice(0, 2);
+  titleLines.forEach((line, i) => ctx.fillText(line, 72, 52 + i * 42));
+
+  const pad = 56;
+  const availW = PAGE_W - pad * 2;
+  const availH = PAGE_H - bandH - pad - 64;
+  const ratio = Math.min(availW / diagram.width, availH / diagram.height);
+  const drawW = diagram.width * ratio;
+  const drawH = diagram.height * ratio;
+  ctx.drawImage(diagram, (PAGE_W - drawW) / 2, bandH + pad / 2, drawW, drawH);
+
+  ctx.font = `500 19px ${QA_FONT}`;
+  ctx.fillStyle = '#9AA3B2';
+  const footer = 'AI StudyMate • Page 1 / 1';
+  ctx.fillText(footer, (PAGE_W - ctx.measureText(footer).width) / 2, PAGE_H - 34);
+
+  const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'pt', format: 'a4' });
+  const pdfW = doc.internal.pageSize.getWidth();
+  const pdfH = doc.internal.pageSize.getHeight();
+  doc.addImage(canvas.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, pdfW, pdfH, undefined, 'FAST');
+  if (await registerNotoSansTamil(doc)) {
+    const scale = pdfW / PAGE_W;
+    doc.setFont(NOTO_TAMIL_FONT_FAMILY, 'bold');
+    doc.setFontSize(34 * scale);
+    titleLines.forEach((line, i) =>
+      doc.text(line, 72 * scale, (52 + i * 42) * scale, { renderingMode: 'invisible' })
+    );
+  }
+  const base = sanitizeFileName((params.fileName || title).replace(/\.pdf$/i, '')) || 'diagram';
+  doc.save(`${base}.pdf`);
+  return true;
+}

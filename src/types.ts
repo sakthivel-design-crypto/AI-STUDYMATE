@@ -1,6 +1,5 @@
 export type AppView =
   | 'landing'
-  | 'home'
   | 'dashboard'
   | 'learning'
   | 'documents'
@@ -18,7 +17,13 @@ export type AppView =
   | 'achievements'
   | 'daily'
   | 'leaderboard'
-  | 'profile';
+  | 'profile'
+  | 'photo-doubt'
+  | 'spin-learn'
+  | 'focus-timer'
+  | 'exam-countdown'
+  | 'progress-card'
+  | 'timetable';
 
 export type UserRole = 'student' | 'teacher';
 
@@ -250,6 +255,8 @@ export interface UserProfile {
   displayName: string;
   email: string;
   photoURL: string;
+  /** Selected 3D avatar id (utils/avatars.ts); localStorage is source of truth. */
+  avatarId?: string;
   role?: UserRole;
   dailyGoalMinutes?: number;
   preferredLanguage: LanguageOption;

@@ -5,7 +5,6 @@ import type { AppView } from '../types';
 
 const LABELS: Record<AppView, string> = {
   landing: 'AI StudyMate',
-  home: 'Welcome',
   dashboard: 'Dashboard',
   learning: 'My Learning',
   documents: 'My Documents',
@@ -24,6 +23,12 @@ const LABELS: Record<AppView, string> = {
   daily: 'Daily Challenge',
   leaderboard: 'Leaderboard',
   profile: 'Profile & Settings',
+  'photo-doubt': 'Photo Doubt Solver',
+  'spin-learn': 'Spin & Learn',
+  'focus-timer': 'Focus Timer',
+  'exam-countdown': 'Exam Countdown',
+  'progress-card': 'Progress Card',
+  timetable: 'Study Timetable',
 };
 
 export const BackNavBar: React.FC = () => {
@@ -50,9 +55,9 @@ export const BackNavBar: React.FC = () => {
           type="button"
           onClick={goBack}
           aria-label="Go back"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 dark:border-[#75CFF0]/30 bg-white/80 dark:bg-[#123B56]/70 px-3.5 py-2 text-xs font-semibold text-[#123B56] dark:text-[#EDF8FE] shadow-[0_6px_16px_-8px_rgba(18,59,86,0.2)] backdrop-blur-md hover:border-[#75CFF0] hover:bg-[#DFF5FF]/80 dark:hover:bg-[#184B6E]/80 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white/80 dark:bg-[color:var(--accent-soft)] px-3.5 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 shadow-[0_6px_16px_-8px_var(--accent-glow)] backdrop-blur-md card-theme hover:bg-[color:var(--accent-soft)] transition-all whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <ArrowLeft className="w-3.5 h-3.5 text-[#0D78AD] dark:text-[#75CFF0]" aria-hidden="true" />
+          <ArrowLeft className="theme-accent-text w-3.5 h-3.5" aria-hidden="true" />
           Back
         </button>
       )}
@@ -67,12 +72,12 @@ export const BackNavBar: React.FC = () => {
                 <button
                   type="button"
                   onClick={crumb.onClick}
-                  className="hover:text-[#0D78AD] dark:hover:text-[#75CFF0] transition-colors truncate max-w-[160px] cursor-pointer"
+                  className="theme-accent-text min-h-[44px] px-1 transition-colors truncate max-w-[160px] cursor-pointer"
                 >
                   {crumb.label}
                 </button>
               ) : (
-                <span className={`${isLast ? 'font-semibold text-[#123B56] dark:text-white' : ''} truncate max-w-[200px]`}>
+                <span className={`${isLast ? 'theme-accent-text font-bold' : ''} truncate max-w-[200px]`}>
                   {crumb.label}
                 </span>
               )}

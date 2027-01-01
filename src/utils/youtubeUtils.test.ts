@@ -26,6 +26,11 @@ describe('youtubeUtils', () => {
     assert.equal(extractYouTubeVideoId('https://www.youtube.com/shorts/9876543210a'), '9876543210a');
     assert.equal(extractYouTubeVideoId('https://youtube.com/embed/XYZ12345678'), 'XYZ12345678');
     assert.equal(extractYouTubeVideoId('https://youtube.com/live/LMN_1234567'), 'LMN_1234567');
+    // Playlist param must not break extraction (Vel's CCS334 lecture link)
+    assert.equal(
+      extractYouTubeVideoId('https://www.youtube.com/watch?v=FF-ucq2hYRg&list=PLeT9NBuiWO-NxucWSyxBWLVoh01SOBih'),
+      'FF-ucq2hYRg'
+    );
   });
 
   it('validates YouTube URLs and returns helpful error messages for invalid URLs', () => {

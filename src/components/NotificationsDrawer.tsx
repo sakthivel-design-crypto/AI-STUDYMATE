@@ -15,19 +15,19 @@ import type { AppNotification } from '../types';
 function NotifIcon({ kind }: { kind: AppNotification['kind'] }) {
   switch (kind) {
     case 'assignment':
-      return <ClipboardCheck className="w-4 h-4 text-[#1875AD] dark:text-[#87CEEB]" aria-hidden="true" />;
+      return <ClipboardCheck className="w-4 h-4 text-white" aria-hidden="true" />;
     case 'deadline':
-      return <CalendarClock className="w-4 h-4 text-[#E63946]" aria-hidden="true" />;
+      return <CalendarClock className="w-4 h-4 text-white" aria-hidden="true" />;
     case 'grade':
     case 'feedback':
-      return <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />;
+      return <FileCheck2 className="w-4 h-4 text-white" aria-hidden="true" />;
     case 'achievement':
-      return <Award className="w-4 h-4 text-amber-500" aria-hidden="true" />;
+      return <Award className="w-4 h-4 text-white" aria-hidden="true" />;
     case 'study':
     case 'revision':
-      return <BookOpen className="w-4 h-4 text-[#1875AD] dark:text-[#87CEEB]" aria-hidden="true" />;
+      return <BookOpen className="w-4 h-4 text-white" aria-hidden="true" />;
     default:
-      return <Bell className="w-4 h-4 text-slate-500" aria-hidden="true" />;
+      return <Bell className="w-4 h-4 text-white" aria-hidden="true" />;
   }
 }
 
@@ -53,10 +53,10 @@ export const NotificationsDrawer: React.FC = () => {
       onClick={() => setNotificationsOpen(false)}
     >
       <div
-        className="w-full max-w-sm h-full border-l border-white/60 dark:border-slate-800 bg-white/95 dark:bg-[#0B1B2E]/95 backdrop-blur-2xl shadow-2xl flex flex-col"
+        className="w-full max-w-sm h-full border-l border-white/60 dark:border-slate-800 bg-white/95 dark:bg-[#0B1020]/95 backdrop-blur-2xl shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 h-16 border-b border-[#B8E3F5]/60 dark:border-slate-800">
+        <div className="flex items-center justify-between px-5 h-16 border-b border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-800">
           <div>
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
               Notifications
@@ -70,7 +70,7 @@ export const NotificationsDrawer: React.FC = () => {
               <button
                 type="button"
                 onClick={markAllNotificationsRead}
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-[#1875AD] dark:text-[#87CEEB] hover:bg-[#DDF3FF]/60 dark:hover:bg-slate-800"
+                className="min-h-[44px] inline-flex items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] dark:hover:bg-slate-800"
               >
                 <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
                 Mark all read
@@ -80,7 +80,7 @@ export const NotificationsDrawer: React.FC = () => {
               type="button"
               onClick={() => setNotificationsOpen(false)}
               aria-label="Close notifications"
-              className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-[color:var(--accent-soft)] dark:hover:bg-slate-800"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -110,11 +110,11 @@ export const NotificationsDrawer: React.FC = () => {
                     setNotificationsOpen(false);
                   }
                 }}
-                className={`w-full text-left px-5 py-4 flex items-start gap-3 transition-colors hover:bg-[#DDF3FF]/35 dark:hover:bg-slate-800/60 ${
-                  !n.read ? 'bg-[#DDF3FF]/25 dark:bg-[#87CEEB]/5' : ''
+                className={`w-full text-left px-5 py-4 flex items-start gap-3 transition-colors hover:bg-[color:var(--accent-soft)] dark:hover:bg-slate-800/60 ${
+                  !n.read ? 'bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)]' : ''
                 }`}
               >
-                <div className="w-8 h-8 shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-[#B8E3F5]/70 dark:border-slate-700 flex items-center justify-center">
+                <div className="icon-tile-3d flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
                   <NotifIcon kind={n.kind} />
                 </div>
                 <div className="flex-1 min-w-0">

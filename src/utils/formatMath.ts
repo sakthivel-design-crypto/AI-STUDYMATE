@@ -8,8 +8,16 @@ export type InlineToken =
   | { type: 'bold'; value: string }
   | { type: 'italic'; value: string }
   | { type: 'boldItalic'; value: string }
+  | { type: 'strike'; value: string }
+  | { type: 'link'; value: string; href: string }
   | { type: 'code'; value: string }
   | { type: 'math'; value: string };
+
+/** Only web/mail links from AI text become anchors; anything else stays text. */
+export function safeLinkHref(raw: string): string | null {
+  const href = raw.trim();
+  return /^(https?:\/\/|mailto:)/i.test(href) ? href : null;
+}
 
 const SUB_MAP: Record<string, string> = {
   '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
@@ -219,7 +227,7 @@ export function parseInlineTokens(rawLine: string): InlineToken[] {
 
   // First isolate inline code, math delimiters, and markdown emphasis in order
   const pattern =
-    /(`[^`\n]+`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)|(?<![\w\\])_(?!\s)([^_\n]+?)(?<!\s)_(?![\w\\]))/g;
+    /(`[^`\n]+`|!?\[[^\]\n]+\]\([^)\s]+\)|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)|(?<![\w\\])_(?!\s)([^_\n]+?)(?<!\s)_(?![\w\\]))/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -231,7 +239,14 @@ export function parseInlineTokens(rawLine: string): InlineToken[] {
     }
 
     const full = match[0];
-    if (full.startsWith('`') && full.endsWith('`')) {
+    const linkMatch = full.match(/^(!?)\[([^\]]+)\]\(([^)\s]+)\)$/);
+    if (linkMatch) {
+      // Images render as their alt text (no remote loads from AI text);
+      // links only anchor for safe schemes, else just the label shows.
+      const href = linkMatch[1] === '!' ? null : safeLinkHref(linkMatch[3]);
+      if (href) tokens.push({ type: 'link', value: normalizeMathText(linkMatch[2]), href });
+      else tokens.push({ type: 'text', value: normalizeMathText(linkMatch[2]) });
+    } else if (full.startsWith('`') && full.endsWith('`')) {
       tokens.push({ type: 'code', value: full.slice(1, -1) });
     } else if (
       (full.startsWith('$$') && full.endsWith('$$')) ||
@@ -246,8 +261,13 @@ export function parseInlineTokens(rawLine: string): InlineToken[] {
       tokens.push({ type: 'math', value: latexToReadableMath(inner) });
     } else if (full.startsWith('***') && full.endsWith('***')) {
       tokens.push({ type: 'boldItalic', value: normalizeMathText(full.slice(3, -3)) });
-    } else if (full.startsWith('**') && full.endsWith('**')) {
+    } else if (
+      (full.startsWith('**') && full.endsWith('**')) ||
+      (full.startsWith('__') && full.endsWith('__'))
+    ) {
       tokens.push({ type: 'bold', value: normalizeMathText(full.slice(2, -2)) });
+    } else if (full.startsWith('~~') && full.endsWith('~~')) {
+      tokens.push({ type: 'strike', value: normalizeMathText(full.slice(2, -2)) });
     } else if (full.startsWith('*') && full.endsWith('*')) {
       tokens.push({ type: 'italic', value: normalizeMathText(full.slice(1, -1)) });
     } else if (full.startsWith('_') && full.endsWith('_')) {
@@ -265,4 +285,47 @@ export function parseInlineTokens(rawLine: string): InlineToken[] {
   }
 
   return tokens;
+}
+
+/**
+ * Strip Markdown syntax to clean plain text (for print/export/share where
+ * formatted rendering is not available). Headings, emphasis, bullets,
+ * links, tables and code fences lose their markers; the words stay.
+ */
+export function stripMarkdownToText(input: string): string {
+  if (!input) return '';
+  const out: string[] = [];
+  let inFence = false;
+  for (const rawLine of input.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      out.push(rawLine);
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) continue; // horizontal rule
+    if (/^\|?[\s:|-]+\|?$/.test(line) && line.includes('-') && line.includes('|')) continue; // table separator
+    let text = line
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s?/, '')
+      .replace(/^[-*•]\s+\[[ xX]\]\s+/, '• ')
+      .replace(/^[-*•]\s+/, '• ')
+      .replace(/^\d+[.)]\s+/, (m) => m);
+    if (text.startsWith('|')) {
+      text = text.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()).join(' · ');
+    }
+    text = text
+      .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/(\*\*\*|___)(.+?)\1/g, '$2')
+      .replace(/(\*\*|__)(.+?)\1/g, '$2')
+      .replace(/~~(.+?)~~/g, '$1')
+      .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '$1')
+      .replace(/(?<![\w\\])_([^_\n]+)_(?![\w\\])/g, '$1')
+      .replace(/`([^`]+)`/g, '$1');
+    out.push(normalizeMathText(text));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }

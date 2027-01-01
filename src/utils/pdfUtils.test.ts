@@ -53,3 +53,15 @@ test('buildLocalExtractiveSummary never invents facts and preserves page citatio
   assert.ok(summary.includes('Data preprocessing'));
   assert.equal(formatFileSize(2048), '2.0 KB');
 });
+
+test('buildLocalExtractiveSummary strips PDF meta/header lines and formats cleanly', () => {
+  const chunks = [{
+    id: 'c0', index: 0, pageStart: 1, pageEnd: 1,
+    text: 'Photosynthesis - Study Notes AI StudyMate - Sample Test File Page 1 of 3 Photosynthesis - Complete Study Notes Subject: Biology | Class: 10 | Chapter: Life Processes. Photosynthesis is the process by which green plants make glucose using sunlight water and carbon dioxide. Chlorophyll in leaves absorbs sunlight energy for the reaction. Oxygen is released as a byproduct during photosynthesis in plants.',
+  }];
+  const summary = buildLocalExtractiveSummary('Study-Notes-Photosynthesis.pdf', chunks, 'quick', 'english');
+  assert.ok(!summary.includes('Sample Test File'));
+  assert.ok(!summary.includes('Page 1 of 3'));
+  assert.ok(summary.includes('Key Points'));
+  assert.ok(summary.includes('Chlorophyll'));
+});

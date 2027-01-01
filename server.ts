@@ -5,9 +5,18 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
-import { YoutubeTranscript } from 'youtube-transcript';
+import { extractYouTubeTranscript, TranscriptExtractionError } from './server/youtubeTranscript.js';
+import {
+  classifyPublicVideoProbes,
+  decideVideoNotesFallback,
+  type PublicVideoProbe,
+  type PublicVideoStatus,
+} from './src/utils/youtubeFallback.js';
+import { registerImportantQARoute } from './server/importantQA.js';
+import { buildLocalTutorFallback, isUsableTutorAnswer, parseTutorReply } from './src/services/aiClient.js';
 
-dotenv.config();
+// Load .env.local first (documented local setup), then .env as fallback.
+dotenv.config({ path: ['.env.local', '.env'] });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,7 +33,7 @@ const SUPPORTED_TEXT_MODELS = new Set([
 const RAW_ENV_MODEL = (process.env.GEMINI_MODEL || '').trim();
 const GEMINI_MODEL = SUPPORTED_TEXT_MODELS.has(RAW_ENV_MODEL)
   ? RAW_ENV_MODEL
-  : 'gemini-helium';
+  : 'gemini-3.5-flash-lite'; // v15 quota-saver: lightest model is primary
 const EMBED_MODEL = 'gemini-embedding-2';
 
 const NO_SDK_RETRY = { maxRetries: 0 };
@@ -53,7 +62,7 @@ const audioAi = process.env.GEMINI_API_KEY
 
 // Bounded server-side caches to avoid duplicate Gemini & YouTube calls
 const SUMMARY_CACHE_MAX = 200;
-const AI_CACHE_TTL_MS = 20 * 60 * 1000;
+const AI_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // v15: re-tests hit cache, not quota
 const TRANSCRIPT_CACHE_TTL_MS = 30 * 60 * 1000;
 const summaryCache = new Map<string, { content: string; createdAt: number }>();
 const aiResponseCache = new Map<string, { data: unknown; expiresAt: number }>();
@@ -96,6 +105,13 @@ async function runDeduplicated<T>(key: string, factory: () => Promise<T>): Promi
   return promise;
 }
 
+// v15 quota circuit breaker: after a 429, stop calling Gemini for a while
+// so retries/auto-generation cannot burn more quota or spam errors.
+let quotaCooldownUntil = 0;
+const QUOTA_MESSAGE =
+  'AI limit innaiku mudinjiduchu (Gemini quota exhausted). Local mode la ellame test pannalam — summary, quiz, flashcards, evaluation local-a varum. AI limit reset approx midnight Pacific time (India time ~1:30 PM). Konja neram kalichu Retry pannunga.';
+function quotaCoolingDown(): boolean { return Date.now() < quotaCooldownUntil; }
+
 function classifyGeminiError(err: unknown): { status: number; code: string; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();
@@ -107,11 +123,8 @@ function classifyGeminiError(err: unknown): { status: number; code: string; mess
     };
   }
   if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
-    return {
-      status: 429,
-      code: 'QUOTA_EXHAUSTED',
-      message: 'Gemini API quota is currently exhausted. Please try again later or use the local grounded fallback summary.',
-    };
+    quotaCooldownUntil = Date.now() + 10 * 60 * 1000;
+    return { status: 429, code: 'QUOTA_EXHAUSTED', message: QUOTA_MESSAGE };
   }
   if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
     return {
@@ -173,6 +186,10 @@ async function withTransientRetry<T>(fn: () => Promise<T>, maxRetries = 1, timeo
 }
 
 function getAIClient(res: Response): GoogleGenAI | null {
+  if (ai && quotaCoolingDown()) {
+    res.status(429).json({ code: 'QUOTA_EXHAUSTED', message: QUOTA_MESSAGE });
+    return null;
+  }
   if (!ai) {
     res.status(503).json({
       code: 'NO_API_KEY',
@@ -264,7 +281,7 @@ const flashcardsReqSchema = z.object({
 
 const youtubeTranscriptReqSchema = z.object({
   url: z.string().min(5).max(400),
-  preferredLang: z.enum(['auto', 'en', 'ta']).default('auto'),
+  preferredLang: z.enum(['auto', 'en', 'ta', 'hi']).default('auto'),
 });
 
 const youtubeContentReqSchema = z.object({
@@ -340,7 +357,17 @@ app.get('/api/health', (_req: Request, res: Response) => {
     ok: true,
     aiConfigured: Boolean(ai),
     model: GEMINI_MODEL,
+    quotaCoolingDown: quotaCoolingDown(),
   });
+});
+
+// Important Questions (1/2/5/16 marks) — implementation in server/importantQA.ts
+registerImportantQARoute(app, {
+  getAIClient,
+  classifyGeminiError,
+  withTransientRetry,
+  model: GEMINI_MODEL,
+  noSdkRetry: NO_SDK_RETRY,
 });
 
 app.post('/api/ai/ocr', async (req: Request, res: Response) => {
@@ -417,7 +444,7 @@ app.post('/api/ai/summarize', async (req: Request, res: Response) => {
   const assembled = chunks
     .map((c) => `[Page ${c.pageStart}${c.pageEnd > c.pageStart ? `-${c.pageEnd}` : ''}]\n${c.text}`)
     .join('\n\n')
-    .slice(0, 48000);
+    .slice(0, 24000);
 
   try {
     const interaction = await withTransientRetry(() =>
@@ -432,7 +459,7 @@ app.post('/api/ai/summarize', async (req: Request, res: Response) => {
           LANGUAGE_INSTRUCTIONS[language],
         ].join('\n'),
         input: `Document Title: ${fileName}\n\nTask: ${SUMMARY_MODE_PROMPTS[mode]}\n\nDocument Excerpts:\n${assembled}`,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -472,7 +499,7 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
         `Source ${i + 1} (${fileName}, Page ${c.pageStart}${c.pageEnd > c.pageStart ? `-${c.pageEnd}` : ''}):\n${c.text}`
     )
     .join('\n\n---\n\n')
-    .slice(0, 32000);
+    .slice(0, 20000);
 
   const historyText = history
     .slice(-6)
@@ -491,7 +518,7 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
           styleGuide,
         ].join('\n'),
         input: `${historyText ? `Recent Conversation:\n${historyText}\n\n` : ''}Relevant Document Excerpts:\n${contextBlock}\n\nStudent Question: ${question}`,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -532,7 +559,7 @@ app.post('/api/ai/quiz', async (req: Request, res: Response) => {
           `Difficulty: ${difficulty}`,
           `Allowed question types: ${questionTypes.join(', ')}`,
           excludePrompts.length ? `Do NOT repeat these previously seen questions:\n- ${excludePrompts.slice(0, 30).join('\n- ')}` : '',
-          documentExcerpt ? `Ground the questions strictly in this source material:\n${documentExcerpt.slice(0, 12000)}` : '',
+          documentExcerpt ? `Ground the questions strictly in this source material:\n${documentExcerpt.slice(0, 8000)}` : '',
           'For "mcq": supply 4 distinct options and exact matching correctAnswer.',
           'For "true_false": supply options ["True", "False"] and correctAnswer "True" or "False".',
           'For "fill_blank": include "____" in prompt and supply the short exact word/phrase in correctAnswer (options can be []).',
@@ -573,7 +600,7 @@ app.post('/api/ai/quiz', async (req: Request, res: Response) => {
             },
           },
         },
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -600,7 +627,7 @@ app.post('/api/ai/flashcards', async (req: Request, res: Response) => {
       client.interactions.create({
         model: GEMINI_MODEL,
         system_instruction: 'Create concise, high-retention study flashcards grounded strictly in the provided source text.',
-        input: `Title: ${title}\nCreate ${count} question-and-answer flashcards from this material:\n${sourceText.slice(0, 18000)}`,
+        input: `Title: ${title}\nCreate ${count} question-and-answer flashcards from this material:\n${sourceText.slice(0, 10000)}`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -617,7 +644,7 @@ app.post('/api/ai/flashcards', async (req: Request, res: Response) => {
             },
           },
         },
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -674,20 +701,87 @@ function decodeHtmlEntities(str: string): string {
     .trim();
 }
 
-async function fetchYouTubeOEmbed(videoId: string, signal: AbortSignal): Promise<{ title?: string; author?: string; thumbnailUrl?: string }> {
+interface YouTubePublicMeta {
+  title?: string;
+  author?: string;
+  thumbnailUrl?: string;
+  /**
+   * 'public' = oEmbed/noembed returned a title; 'unavailable' = BOTH
+   * probes 404 (private/deleted OR region-blocked from this egress —
+   * Vel's kTDj0_pNCII does this while control videos return titles, so
+   * it is advisory only, never a hard gate); 'unknown' = ambiguous
+   * (401 embedding-disabled vs private, 5xx, network).
+   */
+  publicStatus: PublicVideoStatus;
+}
+
+async function probeOEmbedLike(
+  url: string,
+  signal: AbortSignal
+): Promise<{ meta: { title?: string; author?: string; thumbnailUrl?: string }; probe: PublicVideoProbe }> {
   try {
-    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
-    const r = await fetch(oembedUrl, { signal });
-    if (!r.ok) return {};
-    const json = (await r.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
+    const r = await fetch(url, { signal });
+    const json = (await r.json().catch(() => null)) as {
+      title?: string;
+      author_name?: string;
+      thumbnail_url?: string;
+      error?: string;
+    } | null;
+    const title = typeof json?.title === 'string' && json.title.trim() ? json.title.trim() : undefined;
     return {
-      title: typeof json.title === 'string' ? json.title.trim() : undefined,
-      author: typeof json.author_name === 'string' ? json.author_name.trim() : undefined,
-      thumbnailUrl: typeof json.thumbnail_url === 'string' ? json.thumbnail_url : undefined,
+      meta: {
+        title,
+        author: typeof json?.author_name === 'string' ? json.author_name.trim() : undefined,
+        thumbnailUrl: typeof json?.thumbnail_url === 'string' ? json.thumbnail_url : undefined,
+      },
+      probe: {
+        status: r.status,
+        hasTitle: Boolean(title),
+        error: typeof json?.error === 'string' ? json.error : undefined,
+      },
     };
   } catch {
-    return {};
+    return { meta: {}, probe: {} };
   }
+}
+
+/**
+ * Check whether a video is public via YouTube oEmbed AND noembed (in
+ * parallel, short timeout, settled answers cached 30 min). Advisory
+ * signal for the Gemini video-notes fallback + title/author metadata:
+ * caption strategies misclassify captions-disabled public videos as
+ * VIDEO_UNAVAILABLE, and both probes 404 for region-blocked videos
+ * from datacenter egress, so neither may hard-stop the fallback.
+ * Gemini (Google-side access) is the final arbiter; its failure on a
+ * probe-unavailable video is negative-cached to protect quota.
+ */
+async function fetchYouTubePublicMeta(videoId: string): Promise<YouTubePublicMeta> {
+  const cacheKey = `ytmeta:${videoId}`;
+  const cached = getTimedCache<YouTubePublicMeta>(transcriptCache, cacheKey);
+  if (cached) return cached;
+  const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const [oembed, noembed] = await Promise.all([
+    probeOEmbedLike(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
+      AbortSignal.timeout(5000)
+    ),
+    probeOEmbedLike(
+      `https://noembed.com/embed?url=${encodeURIComponent(watchUrl)}`,
+      AbortSignal.timeout(5000)
+    ),
+  ]);
+  const meta: YouTubePublicMeta = {
+    title: oembed.meta.title || noembed.meta.title,
+    author: oembed.meta.author || noembed.meta.author,
+    thumbnailUrl: oembed.meta.thumbnailUrl || noembed.meta.thumbnailUrl,
+    publicStatus: classifyPublicVideoProbes(oembed.probe, noembed.probe),
+  };
+  // Cache only settled answers; 'unknown' may be a transient probe
+  // failure and should be re-checked on the next Process click.
+  if (meta.publicStatus !== 'unknown') {
+    setTimedCache(transcriptCache, cacheKey, meta, TRANSCRIPT_CACHE_TTL_MS, 100);
+  }
+  return meta;
 }
 
 function detectServerSpokenLanguage(text: string, hintCode?: string): {
@@ -945,15 +1039,12 @@ async function transcribeAudioBufferWithGemini(
 }
 
 app.post('/api/youtube/transcript', async (req: Request, res: Response) => {
-  console.log('[YouTube Transcript] Request received for URL:', req.body?.url);
   const parsed = youtubeTranscriptReqSchema.safeParse(req.body);
   if (!parsed.success) {
-    console.log('[YouTube Transcript] Invalid input payload');
     res.status(400).json({ code: 'INVALID_INPUT', message: 'Please enter a valid YouTube video URL.' });
     return;
   }
   const videoId = parseSafeYouTubeId(parsed.data.url);
-  console.log('[YouTube Transcript] Parsed Video ID:', videoId);
   if (!videoId) {
     res.status(400).json({
       code: 'INVALID_YOUTUBE_URL',
@@ -965,142 +1056,316 @@ app.post('/api/youtube/transcript', async (req: Request, res: Response) => {
   const transcriptCacheKey = `${videoId}:${parsed.data.preferredLang}`;
   const cachedTranscript = getTimedCache<Record<string, unknown>>(transcriptCache, transcriptCacheKey);
   if (cachedTranscript) {
-    console.log('[YouTube Transcript] Returning cached transcript for:', videoId);
     res.json({ ...cachedTranscript, cached: true });
     return;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
   const fallbackThumb = `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
+  const oembedPromise = fetchYouTubePublicMeta(videoId).catch(
+    (): YouTubePublicMeta => ({ publicStatus: 'unknown' })
+  );
 
   try {
-    console.log('[YouTube Transcript] Step 1: Fetching oembed meta and calling YoutubeTranscript (InnerTube API)...');
-    const [oembedMeta, transcriptItems] = await Promise.all([
-      fetchYouTubeOEmbed(videoId, controller.signal),
-      YoutubeTranscript.fetchTranscript(videoId, {
-        lang: parsed.data.preferredLang !== 'auto' ? parsed.data.preferredLang : undefined,
-      }).catch((err) => {
-        console.log('[YouTube Transcript] YoutubeTranscript error / not available:', err instanceof Error ? err.message : err);
-        return null;
-      }),
-    ]);
-
-    const title = oembedMeta.title || `YouTube Video (${videoId})`;
-    const author = oembedMeta.author || 'YouTube Creator';
+    // Multi-strategy caption extraction (package -> Innertube ANDROID/IOS ->
+    // watch page -> timedtext). Works without GEMINI_API_KEY.
+    const extracted = await extractYouTubeTranscript(videoId, parsed.data.preferredLang, {
+      deadlineMs: 35000,
+    });
+    const oembedMeta = await oembedPromise;
+    const title = extracted.title || oembedMeta.title || `YouTube Video (${videoId})`;
+    const author = extracted.author || oembedMeta.author || 'YouTube Creator';
+    const thumbnailUrl = oembedMeta.thumbnailUrl || fallbackThumb;
+    const segs = extracted.segments.slice(0, 2500);
+    const fullText = segs
+      .map((s) => (s.speaker ? `${s.speaker}: ${s.text}` : s.text))
+      .join(' ')
+      .slice(0, 160000);
+    const lastSeg = segs[segs.length - 1];
+    const langInfo = detectServerSpokenLanguage(fullText, extracted.captionLanguage);
+    const payload = {
+      videoId,
+      title,
+      author,
+      durationSec:
+        extracted.durationSec ||
+        (lastSeg ? Math.ceil(lastSeg.startSec + (lastSeg.durationSec || 4)) : 0),
+      thumbnailUrl,
+      segments: segs,
+      fullText,
+      source: 'youtube_captions',
+      captionLanguage: extracted.captionLanguage,
+      isAutoGenerated: extracted.isAutoGenerated,
+      strategy: extracted.strategy,
+      ...langInfo,
+    };
+    setTimedCache(transcriptCache, transcriptCacheKey, payload, TRANSCRIPT_CACHE_TTL_MS, 100);
+    res.json(payload);
+    return;
+  } catch (err) {
+    const oembedMeta = await oembedPromise;
+    const title =
+      (err instanceof TranscriptExtractionError ? err.title : undefined) ||
+      oembedMeta.title ||
+      `YouTube Video (${videoId})`;
+    const author =
+      (err instanceof TranscriptExtractionError ? err.author : undefined) ||
+      oembedMeta.author ||
+      'YouTube Creator';
     const thumbnailUrl = oembedMeta.thumbnailUrl || fallbackThumb;
 
-    console.log('[YouTube Transcript] oembed title:', title, '| transcriptItems count:', transcriptItems?.length ?? 0);
+    // Last resort when captions are blocked/unavailable but Gemini audio
+    // transcription is configured: direct public audio stream + STT.
+    // v16: audio-STT branch disabled — it added up to 45s before failing;
+    // the client now calls /api/youtube/video-notes (Gemini video
+    // understanding, one lite call) when captions are unavailable.
+    if (audioAi && process.env.YT_AUDIO_STT === '1') {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 45000);
+        const htmlRes = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AIStudyMate/1.0)' },
+        }).catch(() => null);
+        if (htmlRes && htmlRes.ok) {
+          const html = await htmlRes.text();
+          const audioCandidate = extractDirectPublicAudioStream(html);
+          if (audioCandidate) {
+            const audioBuffer = await fetchBoundedAudioBuffer(audioCandidate.url, controller.signal);
+            if (audioBuffer) {
+              const sttSegments = await transcribeAudioBufferWithGemini(
+                audioBuffer.toString('base64'),
+                audioCandidate.mimeType
+              ).catch(() => null);
+              if (sttSegments && sttSegments.length > 0) {
+                const fullText = sttSegments
+                  .map((s) => (s.speaker ? `${s.speaker}: ${s.text}` : s.text))
+                  .join(' ')
+                  .slice(0, 160000);
+                const payload = {
+                  videoId,
+                  title,
+                  author,
+                  durationSec: 0,
+                  thumbnailUrl,
+                  segments: sttSegments.slice(0, 2500),
+                  fullText,
+                  source: 'audio_transcription',
+                  strategy: 'gemini-audio-stt',
+                  ...detectServerSpokenLanguage(fullText),
+                };
+                setTimedCache(transcriptCache, transcriptCacheKey, payload, TRANSCRIPT_CACHE_TTL_MS, 100);
+                clearTimeout(timer);
+                res.json(payload);
+                return;
+              }
+            }
+          }
+        }
+        clearTimeout(timer);
+      } catch {
+        // fall through to the typed caption error below
+      }
+    }
 
-    if (transcriptItems && transcriptItems.length > 0) {
-      console.log('[YouTube Transcript] Successfully extracted captions via InnerTube/YoutubeTranscript.');
-      const segs = transcriptItems.map((item) => {
-        const rawOffset = Number(item.offset) || 0;
-        const rawDuration = Number(item.duration) || 4000;
-        const startSec = rawOffset > 1000 ? rawOffset / 1000 : rawOffset;
-        const durationSec = rawDuration > 1000 ? rawDuration / 1000 : (rawDuration || 4);
-        const cleaned = decodeHtmlEntities(item.text);
-        const speakerMatch = cleaned.match(/^(?:>>\s*)?([A-Z][A-Za-z0-9 .]{1,26}):\s+(.+)$/);
-        return {
-          startSec,
-          durationSec: durationSec > 0 ? durationSec : 4,
-          ...(speakerMatch ? { speaker: speakerMatch[1].trim(), text: speakerMatch[2].trim() } : { text: cleaned }),
-        };
+    if (err instanceof TranscriptExtractionError) {
+      const status = err.code === 'VIDEO_UNAVAILABLE' ? 404 : err.code === 'NO_CAPTIONS' ? 422 : 503;
+      // VIDEO_UNAVAILABLE from caption strategies is not proof the video
+      // is private/deleted (captions-disabled public lectures land here
+      // too), and oEmbed/noembed both-404 is not proof either (region
+      // blocks). Report publicStatus for honesty, but the client must
+      // run the Gemini video-notes fallback automatically instead of
+      // dead-ending; Gemini's result is the final arbiter.
+      const fallback = decideVideoNotesFallback({
+        transcriptCode: err.code,
+        publicStatus: oembedMeta.publicStatus,
       });
-
-      const fullText = segs.map((s: { speaker?: string; text: string }) => (s.speaker ? `${s.speaker}: ${s.text}` : s.text)).join(' ').slice(0, 120000);
-      const langInfo = detectServerSpokenLanguage(fullText, parsed.data.preferredLang !== 'auto' ? parsed.data.preferredLang : undefined);
-
-      const payload = {
+      console.log(
+        '[YouTube Transcript]', videoId, err.code,
+        'publicStatus=' + oembedMeta.publicStatus,
+        'fallbackEligible=' + fallback.eligible,
+        JSON.stringify(err.attempts)
+      );
+      res.status(status).json({
+        code: err.code,
         videoId,
         title,
         author,
-        durationSec: segs.length > 0 ? Math.ceil(segs[segs.length - 1].startSec + (segs[segs.length - 1].durationSec || 4)) : 0,
         thumbnailUrl,
-        segments: segs.slice(0, 600),
-        fullText,
-        source: 'youtube_captions',
-        ...langInfo,
-      };
-
-      setTimedCache(transcriptCache, transcriptCacheKey, payload, TRANSCRIPT_CACHE_TTL_MS, 100);
-      res.json(payload);
+        message: err.message,
+        attempts: err.attempts,
+        publicStatus: oembedMeta.publicStatus,
+        fallbackEligible: fallback.eligible,
+      });
       return;
     }
-
-    console.log('[YouTube Transcript] Step 2: Captions unavailable via YoutubeTranscript. Attempting watch page HTML and audio fallback...');
-    const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
-    const htmlRes = await fetch(watchUrl, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AIStudyMate/1.0)' },
-    }).catch((err) => {
-      console.log('[YouTube Transcript] Watch page fetch error:', err instanceof Error ? err.message : err);
-      return null;
-    });
-
-    if (htmlRes && htmlRes.ok) {
-      const html = await htmlRes.text();
-      console.log('[YouTube Transcript] Watch page fetched. HTML length:', html.length);
-      const audioCandidate = extractDirectPublicAudioStream(html);
-      console.log('[YouTube Transcript] Audio candidate found:', audioCandidate ? audioCandidate.url : 'none');
-      if (audioCandidate && audioAi) {
-        const audioBuffer = await fetchBoundedAudioBuffer(audioCandidate.url, controller.signal);
-        console.log('[YouTube Transcript] Audio buffer fetched, size in bytes:', audioBuffer ? audioBuffer.length : 'null/failed');
-        if (audioBuffer) {
-          const sttSegments = await transcribeAudioBufferWithGemini(
-            audioBuffer.toString('base64'),
-            audioCandidate.mimeType
-          ).catch((err) => {
-            console.log('[YouTube Transcript] Gemini STT error:', err instanceof Error ? err.message : err);
-            return null;
-          });
-          console.log('[YouTube Transcript] STT segments count:', sttSegments?.length ?? 0);
-          if (sttSegments && sttSegments.length > 0) {
-            const fullText = sttSegments
-              .map((s) => (s.speaker ? `${s.speaker}: ${s.text}` : s.text))
-              .join(' ')
-              .slice(0, 120000);
-            const langInfo = detectServerSpokenLanguage(fullText);
-            const payload = {
-              videoId,
-              title,
-              author,
-              durationSec: 0,
-              thumbnailUrl,
-              segments: sttSegments.slice(0, 600),
-              fullText,
-              source: 'audio_transcription',
-              ...langInfo,
-            };
-            setTimedCache(transcriptCache, transcriptCacheKey, payload, TRANSCRIPT_CACHE_TTL_MS, 100);
-            res.json(payload);
-            return;
-          }
-        }
-      }
-    } else {
-      console.log('[YouTube Transcript] Watch page fetch failed or returned non-ok status:', htmlRes?.status);
-    }
-
-    console.log('[YouTube Transcript] Step 3: All automated extraction methods failed. Video transcripts disabled or restricted.');
-    res.status(422).json({
-      code: 'TRANSCRIPTION_UNAVAILABLE',
+    console.log('[YouTube Transcript] Unexpected exception:', err);
+    res.status(503).json({
+      code: 'TRANSCRIPT_BLOCKED',
       videoId,
       title,
       author,
       thumbnailUrl,
-      message: 'Extraction failed: 1) YouTube captions are unavailable/disabled on this video. 2) Automatic audio access was unsuccessful due to YouTube signature encryption and server access restrictions. 3) No transcript was generated to prevent AI hallucinations. Consequently, transcript-dependent learning materials (Mind Map, Flowchart, and Q&A) cannot be built for this video.',
+      message:
+        'Transcript extraction failed unexpectedly. Please tap Retry, or paste the transcript manually below.',
+      publicStatus: oembedMeta.publicStatus,
+      fallbackEligible: decideVideoNotesFallback({
+        transcriptCode: 'TRANSCRIPT_BLOCKED',
+        publicStatus: oembedMeta.publicStatus,
+      }).eligible,
     });
-  } catch (err) {
-    console.log('[YouTube Transcript] Unexpected exception in transcript route:', err);
-    res.status(422).json({
-      code: 'TRANSCRIPTION_UNAVAILABLE',
+  }
+});
+
+
+// --- v16: Gemini video-understanding fallback ---------------------------
+// Many Tamil Nadu college lectures have captions disabled / no auto-captions
+// (e.g. CCS334 Big Data FF-ucq2hYRg: every caption strategy fails). When
+// captions fail, the client calls this ONCE per Process click: Gemini
+// watches the public YouTube video directly (fileData-style video URI) and
+// returns timestamped study notes. Clearly labelled AI video summary —
+// NOT a verbatim transcript. One lite-model call, cached by videoId.
+app.post('/api/youtube/video-notes', async (req: Request, res: Response) => {
+  const parsed = youtubeTranscriptReqSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ code: 'INVALID_INPUT', message: 'Please enter a valid YouTube video URL.' });
+    return;
+  }
+  const videoId = parseSafeYouTubeId(parsed.data.url);
+  if (!videoId) {
+    res.status(400).json({ code: 'INVALID_YOUTUBE_URL', message: 'That does not look like a valid YouTube link.' });
+    return;
+  }
+  const cacheKey = `aivideo:${videoId}:${parsed.data.preferredLang}`;
+  const cached = getTimedCache<Record<string, unknown>>(transcriptCache, cacheKey);
+  if (cached) {
+    res.json({ ...cached, cached: true });
+    return;
+  }
+  const fallbackThumb = `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
+  // oEmbed+noembed check (advisory + metadata). NOT a hard gate: both
+  // probes 404 for Vel's kTDj0_pNCII from server egress (region /
+  // datacenter treatment) while control videos return titles, so
+  // blocking here would dead-end the exact video this fallback exists
+  // for. Gemini watches via Google-side access and is the final
+  // arbiter of truly private/deleted. Quota discipline: exactly one
+  // lite call (deduped in-flight, success cached 6h above), and a
+  // failure on a probe-unavailable video is negative-cached 30 min
+  // below so re-clicking a deleted video cannot burn quota.
+  const oembedMeta = await fetchYouTubePublicMeta(videoId).catch(
+    (): YouTubePublicMeta => ({ publicStatus: 'unknown' })
+  );
+  const failCacheKey = `aivideo-fail:${videoId}:${parsed.data.preferredLang}`;
+  const cachedFailure = getTimedCache<{ status: number; payload: Record<string, unknown> }>(
+    transcriptCache,
+    failCacheKey
+  );
+  if (cachedFailure) {
+    res.status(cachedFailure.status).json({ ...cachedFailure.payload, cached: true });
+    return;
+  }
+  const client = getAIClient(res);
+  if (!client) return;
+  const title = oembedMeta.title || `YouTube Video (${videoId})`;
+  const author = oembedMeta.author || 'YouTube Creator';
+  const langRule =
+    parsed.data.preferredLang === 'ta'
+      ? 'Write the notes in Tamil script (தமிழ்), keeping technical terms in English in parentheses.'
+      : 'Write the notes in clear academic English (if the lecture is in Tamil, explain it in English and keep key Tamil terms in parentheses).';
+
+  try {
+    const raw = await runDeduplicated(cacheKey, async () => {
+      const interaction = await withTimeout(
+        client.interactions.create(
+          {
+            model: GEMINI_MODEL,
+            system_instruction: [
+              'You are AI StudyMate. Watch the whole YouTube lecture video provided and turn it into detailed timestamped study notes for a college student.',
+              'Cover the spoken explanation AND important on-screen text/slides. Capture definitions, examples, formulas, comparisons and conclusions actually taught. Do not invent topics not in the video.',
+              langRule,
+              'OUTPUT FORMAT — only lines like: [MM:SS] note text',
+              'One line every 30-60 seconds of video, each line 1-3 sentences of real content (not "the teacher explains"). Start at [00:00]. No headings, no markdown, no preamble.',
+            ].join('\n'),
+            input: [
+              { type: 'video', uri: `https://www.youtube.com/watch?v=${videoId}` },
+              { type: 'text', text: `Video title: ${title}. Create the timestamped study notes now.` },
+            ],
+            generation_config: { thinking_level: 'minimal', max_output_tokens: 3000 },
+            store: false,
+          },
+          NO_SDK_RETRY
+        ),
+        54000
+      );
+      return (interaction.output_text ?? '').trim();
+    });
+    const segments = parseTimestampedTextToSegments(raw)
+      .map((seg) => ({ ...seg, text: seg.text.replace(/^\[?\d{1,2}:\d{2}\]?\s*/, '') }))
+      .filter((seg) => seg.text.length > 15);
+    const fullText = segments.map((seg) => seg.text).join(' ').slice(0, 160000);
+    if (segments.length < 3 || fullText.length < 300) {
+      const payload = {
+        code: 'AI_VIDEO_EMPTY',
+        videoId, title, author, thumbnailUrl: oembedMeta.thumbnailUrl || fallbackThumb,
+        publicStatus: oembedMeta.publicStatus,
+        message:
+          oembedMeta.publicStatus === 'unavailable'
+            ? 'Indha video ku captions illa, AI video paaka try pannom — mudiyala. Video private/deleted/region-locked-a irukalam. Link check pannunga, illa transcript manual-a paste pannunga. (No captions, and AI could not watch this video — it may be private, deleted or region-locked. Check the link or paste a transcript manually.)'
+            : 'Indha video ku captions illa, AI video paathu notes create panna try pannom — aana sariyaana notes varala. Retry pannunga, illa transcript manual-a paste pannunga. (No captions, and AI video notes came back empty. Please retry or paste the transcript manually.)',
+      };
+      if (oembedMeta.publicStatus === 'unavailable') {
+        setTimedCache(transcriptCache, failCacheKey, { status: 502, payload }, TRANSCRIPT_CACHE_TTL_MS, 100);
+      }
+      res.status(502).json(payload);
+      return;
+    }
+    const lastSeg = segments[segments.length - 1];
+    const payload = {
       videoId,
-      thumbnailUrl: fallbackThumb,
-      message: `This video could not be transcribed: ${err instanceof Error ? err.message : 'Unknown error'}`,
-    });
-  } finally {
-    clearTimeout(timer);
+      title,
+      author,
+      durationSec: Math.ceil(lastSeg.startSec + (lastSeg.durationSec || 30)),
+      thumbnailUrl: oembedMeta.thumbnailUrl || fallbackThumb,
+      segments: segments.slice(0, 1600),
+      fullText,
+      source: 'ai_video_summary',
+      strategy: 'gemini-video-understanding',
+      aiVideoSummary: true,
+      notice:
+        'Captions illaadha video — idhu AI video paathu create panna timestamped study notes, verbatim transcript illa. (AI video summary, not a word-for-word transcript.)',
+      captionLanguage: parsed.data.preferredLang === 'ta' ? 'ta' : 'en',
+      isAutoGenerated: false,
+      ...detectServerSpokenLanguage(fullText, parsed.data.preferredLang === 'ta' ? 'ta' : 'en'),
+    };
+    setTimedCache(transcriptCache, cacheKey, payload, AI_CACHE_TTL_MS, 100);
+    // Also seed the transcript cache so re-processing this video is instant.
+    setTimedCache(transcriptCache, `${videoId}:${parsed.data.preferredLang}`, payload, AI_CACHE_TTL_MS, 100);
+    res.json(payload);
+  } catch (err) {
+    const info = classifyGeminiError(err);
+    console.log(
+      '[YouTube VideoNotes]', videoId, info.code,
+      'publicStatus=' + oembedMeta.publicStatus,
+      err instanceof Error ? err.message.slice(0, 200) : ''
+    );
+    const status = info.code === 'QUOTA_EXHAUSTED' ? 429 : 502;
+    const payload = {
+      code: info.code === 'QUOTA_EXHAUSTED' ? 'QUOTA_EXHAUSTED' : 'AI_VIDEO_FAILED',
+      videoId, title, author, thumbnailUrl: oembedMeta.thumbnailUrl || fallbackThumb,
+      publicStatus: oembedMeta.publicStatus,
+      message:
+        info.code === 'QUOTA_EXHAUSTED'
+          ? QUOTA_MESSAGE
+          : oembedMeta.publicStatus === 'unavailable'
+            ? 'Indha video ku captions illa, AI video paaka try pannom — mudiyala. Video private/deleted/region-locked-a irukalam. Link check pannunga, illa transcript manual-a paste pannunga. (No captions, and AI could not watch this video — it may be private, deleted or region-locked. Check the link or paste a transcript manually.)'
+            : 'Indha video ku captions illa, AI video paaka try pannom — mudiyala. Konja neram kalichu Retry pannunga, illa transcript manual-a paste pannunga. (No captions, and AI could not watch this video. Please retry later or paste the transcript manually.)',
+    };
+    // Negative-cache only the likely-truly-unavailable case (probes
+    // 404 + Gemini could not watch): re-clicks within 30 min cost no
+    // quota. Quota/transient failures on public videos stay retryable.
+    if (oembedMeta.publicStatus === 'unavailable' && info.code !== 'QUOTA_EXHAUSTED') {
+      setTimedCache(transcriptCache, failCacheKey, { status, payload }, TRANSCRIPT_CACHE_TTL_MS, 100);
+    }
+    res.status(status).json(payload);
   }
 });
 
@@ -1134,7 +1399,7 @@ app.post('/api/ai/youtube-content', async (req: Request, res: Response) => {
       return `[${m}:${String(sec).padStart(2, '0')}] ${s.text}`;
     })
     .join('\n')
-    .slice(0, 42000);
+    .slice(0, 24000);
 
   const cacheKey = `yt:${mode}:${language}:${title.slice(0, 48)}:${formatted.slice(0, 240)}:${formatted.length}`;
   const cached = getTimedCache<{ content: string }>(aiResponseCache, cacheKey);
@@ -1155,7 +1420,7 @@ app.post('/api/ai/youtube-content', async (req: Request, res: Response) => {
             LANGUAGE_INSTRUCTIONS[language],
           ].join('\n'),
           input: `Video Title: ${title}\nTask: ${YT_MODE_INSTRUCTIONS[mode]}\n\nTranscript:\n${formatted}`,
-          generation_config: { thinking_level: 'minimal' },
+          generation_config: { thinking_level: 'minimal', max_output_tokens: 1200 },
           store: false,
         }, NO_SDK_RETRY)
       );
@@ -1180,7 +1445,8 @@ const streamReqSchema = z.object({
   title: z.string().max(200).optional(),
   mode: z.string().max(60).optional(),
   action: z.enum(['explain', 'questions', 'notes', 'tamil', 'simplify']).optional(),
-  text: z.string().min(1).max(44000),
+  // tutor_reply may send a bare question with no context text.
+  text: z.string().max(44000).default(''),
   question: z.string().max(2500).optional(),
   hintsFirst: z.boolean().optional(),
   history: z
@@ -1212,7 +1478,7 @@ app.post('/api/ai/stream', async (req: Request, res: Response) => {
       'Cite timestamps like [2:15] when referencing key ideas.',
       langRule,
     ].join('\n');
-    inputPrompt = `Video Title: ${title}\nTask: ${taskPrompt}\n\nTranscript:\n${text.slice(0, 38000)}`;
+    inputPrompt = `Video Title: ${title}\nTask: ${taskPrompt}\n\nTranscript:\n${text.slice(0, 24000)}`;
   } else if (kind === 'paragraph_action') {
     const actionGuide: Record<string, string> = {
       explain: 'Explain this exact transcript paragraph clearly for a student using simple logic and examples based strictly on its meaning.',
@@ -1234,17 +1500,18 @@ app.post('/api/ai/stream', async (req: Request, res: Response) => {
       'Ground every claim strictly in the provided excerpts and cite page numbers like (p. 2).',
       langRule,
     ].join('\n');
-    inputPrompt = `Document: ${title}\nTask: ${modePrompt}\n\nExcerpts:\n${text.slice(0, 38000)}`;
+    inputPrompt = `Document: ${title}\nTask: ${modePrompt}\n\nExcerpts:\n${text.slice(0, 24000)}`;
   } else {
     const modeGuide = TUTOR_MODE_GUIDES[mode] || TUTOR_MODE_GUIDES.detailed;
     const histText = history.slice(-6).map((h) => `${h.role === 'user' ? 'Student' : 'Tutor'}: ${h.content}`).join('\n');
     systemInstruction = [
-      'You are AI StudyMate Tutor, a supportive and accurate academic tutor.',
+      'You are Black Panther, the friendly AI tutor inside AI StudyMate. Answer ANY student question directly and helpfully; never refuse a normal study question and never say you need a document.',
       modeGuide,
       hintsFirst ? 'Give 2-3 helpful hints and a probing question FIRST before revealing the full final answer.' : 'Give a clear, well-structured explanation.',
-      langRule,
+      TUTOR_LANGUAGE_RULES[language] || langRule,
+      'Reply in plain Markdown only. Do NOT wrap the reply in JSON or code fences.',
     ].join('\n');
-    inputPrompt = [histText ? `History:\n${histText}` : '', text.trim() ? `Context:\n${text.slice(0, 20000)}` : '', `Student Question: ${question || text.slice(0, 1000)}`]
+    inputPrompt = [histText ? `History:\n${histText}` : '', text.trim() && text.trim() !== question.trim() ? `Context:\n${text.slice(0, 16000)}` : '', `Student Question: ${question || text.slice(0, 1000)}`]
       .filter(Boolean)
       .join('\n\n');
   }
@@ -1281,7 +1548,7 @@ app.post('/api/ai/stream', async (req: Request, res: Response) => {
           model: GEMINI_MODEL,
           system_instruction: systemInstruction,
           input: inputPrompt,
-          generation_config: { thinking_level: 'minimal' },
+          generation_config: { thinking_level: 'minimal', max_output_tokens: 1200 },
           stream: true,
           store: false,
         },
@@ -1290,13 +1557,20 @@ app.post('/api/ai/stream', async (req: Request, res: Response) => {
       25000
     );
 
-    for await (const event of stream as AsyncIterable<{ event_type?: string; delta?: { type?: string; text?: string } }>) {
-      if (clientClosed) break;
+    const iterator = (stream as AsyncIterable<{ event_type?: string; delta?: { type?: string; text?: string } }>)[Symbol.asyncIterator]();
+    const deadline = Date.now() + 45000;
+    while (true) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('GEMINI_TIMEOUT');
+      const next = await withTimeout(iterator.next(), remaining);
+      if (next.done || clientClosed) break;
+      const event = next.value;
       if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
         fullOutput += event.delta.text;
         res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
       }
     }
+    if (!fullOutput.trim() && !clientClosed) throw new Error('EMPTY_OUTPUT');
 
     if (!clientClosed) {
       if (fullOutput.trim() && kind !== 'tutor_reply') {
@@ -1307,8 +1581,15 @@ app.post('/api/ai/stream', async (req: Request, res: Response) => {
     }
   } catch (err) {
     if (!clientClosed) {
-      const info = classifyGeminiError(err);
-      res.write(`data: ${JSON.stringify({ error: info.message, code: info.code })}\n\n`);
+      // Partial output is better than silence: deliver what arrived.
+      if (fullOutput.trim()) {
+        res.write(`data: ${JSON.stringify({ done: true, partial: true })}\n\n`);
+      } else if (err instanceof Error && err.message === 'EMPTY_OUTPUT') {
+        res.write(`data: ${JSON.stringify({ error: 'AI returned an empty reply. Please retry.', code: 'EMPTY_OUTPUT' })}\n\n`);
+      } else {
+        const info = classifyGeminiError(err);
+        res.write(`data: ${JSON.stringify({ error: info.message, code: info.code })}\n\n`);
+      }
       res.end();
     }
   }
@@ -1361,7 +1642,7 @@ app.post('/api/ai/youtube-questions', async (req: Request, res: Response) => {
     .slice(0, 260)
     .map((s) => `[${Math.floor(s.startSec / 60)}:${String(Math.floor(s.startSec % 60)).padStart(2, '0')}] ${s.text}`)
     .join('\n')
-    .slice(0, 34000);
+    .slice(0, 20000);
 
   const cacheKey = `ytq:${title.slice(0, 40)}:${language}:${languageLabel || ''}:${difficulty}:${count}:${questionTypes.sort().join(',')}:${formatted.length}`;
   const cached = getTimedCache<{ questions: unknown[] }>(aiResponseCache, cacheKey);
@@ -1410,7 +1691,7 @@ app.post('/api/ai/youtube-questions', async (req: Request, res: Response) => {
               required: ['questions'],
             },
           },
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
           store: false,
         }, NO_SDK_RETRY)
       );
@@ -1621,7 +1902,7 @@ app.post('/api/ai/youtube-answers', async (req: Request, res: Response) => {
     .slice(0, 260)
     .map((s) => `[${Math.floor(s.startSec / 60)}:${String(Math.floor(s.startSec % 60)).padStart(2, '0')}] ${s.text}`)
     .join('\n')
-    .slice(0, 32000);
+    .slice(0, 20000);
   const qList = questions.map((q) => `Q${q.number} (${q.type}): ${q.prompt}`).join('\n');
 
   const systemInstruction = [
@@ -1653,43 +1934,22 @@ app.post('/api/ai/youtube-answers', async (req: Request, res: Response) => {
     let interaction: unknown = null;
     let searchSources: Array<{ title: string; url: string }> = [];
 
-    try {
-      interaction = await withTimeout(
-        client.interactions.create(
-          {
-            model: GEMINI_MODEL,
-            system_instruction: systemInstruction,
-            input: inputPrompt,
-            tools: [{ type: 'google_search' }],
-            generation_config: { thinking_level: marks >= 13 ? 'medium' : 'low' },
-            store: false,
-          },
-          NO_SDK_RETRY
-        ),
-        45000
-      );
-      searchSources = extractGoogleSearchReferences(interaction);
-    } catch (searchErr) {
-      const info = classifyGeminiError(searchErr);
-      if (info.code === 'QUOTA_EXHAUSTED' || info.code === 'AUTH_ERROR') {
-        throw searchErr;
-      }
-      // Retry without google_search tool if tool execution failed transiently; mark verificationStatus honestly as unverified
-      interaction = await withTimeout(
-        client.interactions.create(
-          {
-            model: GEMINI_MODEL,
-            system_instruction: systemInstruction,
-            input: inputPrompt,
-            generation_config: { thinking_level: 'low' },
-            store: false,
-          },
-          NO_SDK_RETRY
-        ),
-        35000
-      );
-      searchSources = [];
-    }
+    // v15 quota-saver: single call, no google_search tool (it cost extra
+    // quota); verificationStatus stays honestly 'unverified'.
+    interaction = await withTimeout(
+      client.interactions.create(
+        {
+          model: GEMINI_MODEL,
+          system_instruction: systemInstruction,
+          input: inputPrompt,
+          generation_config: { thinking_level: 'minimal', max_output_tokens: marks >= 13 ? 3200 : 1800 },
+          store: false,
+        },
+        NO_SDK_RETRY
+      ),
+      45000
+    );
+    searchSources = extractGoogleSearchReferences(interaction);
 
     const rawOutput = String((interaction as { output_text?: string })?.output_text ?? '').trim();
     const parsedItems = parseTaggedAnswerBlocks(rawOutput, questions, marks);
@@ -1756,7 +2016,7 @@ app.post('/api/ai/paragraph-action', async (req: Request, res: Response) => {
         model: GEMINI_MODEL,
         system_instruction: `${guides[action]} ${action === 'tamil' ? LANGUAGE_INSTRUCTIONS.tamil : LANGUAGE_INSTRUCTIONS[language]}`,
         input: `Source: ${title}\n\nExcerpt:\n${text}`,
-        generation_config: { thinking_level: 'minimal' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1200 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -1806,7 +2066,7 @@ app.post('/api/ai/mindmap', async (req: Request, res: Response) => {
           'Use short, easy-to-read labels (2-6 words) and 1-2 sentence explanations per node.',
           resolveYouTubeLanguageRule(language, languageLabel),
         ].join('\n'),
-        input: `Topic Title: ${title}\n\nTranscript Content:\n${sourceText.slice(0, 30000)}`,
+        input: `Topic Title: ${title}\n\nTranscript Content:\n${sourceText.slice(0, 10000)}`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1844,7 +2104,7 @@ app.post('/api/ai/mindmap', async (req: Request, res: Response) => {
             required: ['title', 'centralSummary', 'branches'],
           },
         },
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -1891,7 +2151,7 @@ app.post('/api/ai/flowchart', async (req: Request, res: Response) => {
           'ONLY when the transcript genuinely explains steps, workflow, or decisions, set isProcedural = true and produce 5 to 9 ordered nodes (start, process, decision, output, end) with short labels (2-5 words), concise detail explanations, and directed edges (Yes/No labels for decision branches).',
           resolveYouTubeLanguageRule(language, languageLabel),
         ].join('\n'),
-        input: `Topic Title: ${title}\nFlowchart Type: ${flowType}\n\nTranscript Material:\n${sourceText.slice(0, 30000)}`,
+        input: `Topic Title: ${title}\nFlowchart Type: ${flowType}\n\nTranscript Material:\n${sourceText.slice(0, 10000)}`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1931,7 +2191,7 @@ app.post('/api/ai/flowchart', async (req: Request, res: Response) => {
             required: ['title', 'flowType', 'isProcedural', 'nodes', 'edges'],
           },
         },
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -1945,17 +2205,36 @@ app.post('/api/ai/flowchart', async (req: Request, res: Response) => {
 });
 
 const TUTOR_MODE_GUIDES: Record<string, string> = {
-  simple: 'Give a crystal-clear, simple explanation in plain language with a relatable analogy.',
-  detailed: 'Give a comprehensive, well-structured academic explanation covering the core concept, reasoning, and an example.',
-  exam: 'Structure as an exam-ready answer: concise definition, numbered key points, formula/example if relevant, and brief conclusion.',
-  beginner: 'Assume zero prior background. Start from fundamentals and gently build up understanding.',
-  step_by_step: 'Break the solution or concept down into clearly numbered logical steps showing every transition.',
-  revision: 'Give a rapid high-yield summary with bold terms, a memory hook, and 2 quick self-test questions.',
+  simple: 'Give a crystal-clear, simple explanation in plain language with a relatable analogy. Keep it under 300 words.',
+  detailed: 'Give a well-structured academic explanation covering the core concept, reasoning, and an example. Keep it under 650 words.',
+  exam: 'Structure as an exam-ready answer: concise definition, numbered key points, formula/example if relevant, and brief conclusion. Keep it under 500 words.',
+  beginner: 'Assume zero prior background. Start from fundamentals and gently build up understanding. Keep it under 400 words.',
+  step_by_step: 'Break the solution or concept down into clearly numbered logical steps showing every transition. Keep it under 550 words.',
+  revision: 'Give a rapid high-yield summary with bold terms, a memory hook, and 2 quick self-test questions. Keep it under 300 words.',
 };
 
+const TUTOR_LANGUAGE_RULES: Record<string, string> = {
+  english: 'Answer in clear, polished English.',
+  tamil:
+    'Answer entirely in proper Tamil script (தமிழ் எழுத்து). Never use Tanglish or transliteration (do not write Tamil words in English letters). Universal technical terms, formulas, symbols and acronyms may stay in English in parentheses where helpful.',
+  simple_english:
+    'Answer in Simple English: short sentences, plain everyday words, one idea per sentence, brief examples a beginner can grasp.',
+};
+
+// Black Panther tutor: plain Markdown, NO strict JSON response_format.
+// The old structured-JSON schema + unbounded "comprehensive" answer was
+// the bottleneck that timed out on simple general questions ("what is
+// RAG?") while /api/ai/chat (plain text, thinking_level low) answered in
+// ~2s. Same model, low/minimal thinking, capped output tokens.
+//
+// NEVER EMPTY: stage 1 races the lite model against the configured model;
+// empty/degenerate output, timeouts and transient failures fall through to
+// two progressively shorter retries (20s + 13s + 11s worst case, safely
+// under the 60s serverless limit). If live AI still cannot answer — or is
+// not configured at all — the endpoint returns the clearly labelled local
+// answer with source:'local_fallback' instead of an error, so the student
+// always gets a real explanation and the UI can offer Retry.
 app.post('/api/ai/tutor', async (req: Request, res: Response) => {
-  const client = getAIClient(res);
-  if (!client) return;
   const parsed = tutorReqSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ code: 'INVALID_INPUT', message: 'Invalid AI Tutor request.' });
@@ -1963,76 +2242,164 @@ app.post('/api/ai/tutor', async (req: Request, res: Response) => {
   }
   const { question, mode, language, hintsFirst, history = [], documentName, documentChunks = [] } = parsed.data;
 
+  const citations = documentChunks.slice(0, 3).map((c) => ({
+    fileName: documentName || 'Attached PDF',
+    pageStart: c.pageStart,
+    pageEnd: c.pageEnd,
+    excerpt: c.text.slice(0, 240).trim() + (c.text.length > 240 ? '…' : ''),
+  }));
+  const sendLocalFallback = (reason: string) => {
+    res.json({
+      answer: buildLocalTutorFallback(question, language),
+      citations,
+      followUps: [],
+      source: 'local_fallback',
+      reason,
+    });
+  };
+
+  if (!ai) {
+    sendLocalFallback('NO_API_KEY');
+    return;
+  }
+  if (quotaCoolingDown()) {
+    sendLocalFallback('QUOTA_EXHAUSTED');
+    return;
+  }
+  const client = ai;
+
   const docContext = documentChunks.length
     ? documentChunks
+        .slice(0, 4)
         .map(
           (c, i) =>
-            `Source ${i + 1} (${documentName || 'Document'}, Page ${c.pageStart}${c.pageEnd > c.pageStart ? `-${c.pageEnd}` : ''}):\n${c.text}`
+            `Source ${i + 1} (${documentName || 'Document'}, Page ${c.pageStart}${c.pageEnd > c.pageStart ? `-${c.pageEnd}` : ''}):\n${c.text.slice(0, 4000)}`
         )
         .join('\n\n---\n\n')
-        .slice(0, 28000)
+        .slice(0, 16000)
     : '';
 
   const histText = history
-    .slice(-8)
-    .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.content}`)
+    .slice(-6)
+    .map((m) => `${m.role === 'user' ? 'Student' : 'Black Panther'}: ${m.content.slice(0, 1200)}`)
     .join('\n');
 
-  try {
-    const interaction = await withTransientRetry(() =>
-      client.interactions.create({
-        model: GEMINI_MODEL,
-        system_instruction: [
-          'You are AI StudyMate Tutor, a supportive, accurate academic tutor for students.',
-          TUTOR_MODE_GUIDES[mode],
-          hintsFirst
-            ? 'IMPORTANT: Guide the student with 2-3 helpful hints and a probing question FIRST instead of immediately giving away the complete final answer, unless they explicitly ask for the full solution.'
-            : 'Provide a clear, complete teaching answer.',
-          docContext
-            ? 'When answering from the attached document, prioritize those excerpts and cite page numbers like (p. 3). Clearly say if a detail comes from general knowledge outside the document.'
-            : 'Teach accurately and clearly using standard academic principles.',
-          LANGUAGE_INSTRUCTIONS[language],
-          'At the end, return valid JSON matching the schema with "answer" (formatted Markdown with clean math notation) and "followUps" (2-3 short suggested follow-up questions).',
-        ].join('\n'),
-        input: [
-          histText ? `Conversation History:\n${histText}` : '',
-          docContext ? `Attached Document Excerpts:\n${docContext}` : '',
-          `Student Question: ${question}`,
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              answer: { type: 'string' },
-              followUps: { type: 'array', items: { type: 'string' } },
-            },
-            required: ['answer', 'followUps'],
-          },
+  // A bare term ("Rag", "photosynthesis", "Newton laws") is a request to
+  // teach that topic — never a reason to ask for clarification or return
+  // an empty/placeholder reply.
+  const trimmedQuestion = question.trim();
+  const isShortTopic = trimmedQuestion.length <= 48 && trimmedQuestion.split(/\s+/).length <= 5;
+
+  const systemInstruction = [
+    'You are Black Panther, the friendly AI tutor inside AI StudyMate. Answer ANY student question directly and helpfully — general knowledge, concepts, problems, or exam help. Never refuse a normal study question and never say you need a document.',
+    'If the student sends just a short term or topic (for example "Rag"), interpret it as "explain this topic" and teach it directly. In an AI/ML context "Rag" means RAG (Retrieval-Augmented Generation). Never ask for clarification instead of answering, and never reply with a placeholder such as "no response text".',
+    TUTOR_MODE_GUIDES[mode],
+    hintsFirst
+      ? 'IMPORTANT: Guide the student with 2-3 helpful hints and a probing question FIRST instead of immediately giving away the complete final answer, unless they explicitly ask for the full solution.'
+      : 'Provide a clear, complete teaching answer.',
+    docContext
+      ? 'An attached document is provided below: prioritise those excerpts and cite page numbers like (p. 3). If the document does not cover part of the question, still answer that part from general knowledge and say so briefly — do not stop at "not in the document".'
+      : 'No document is attached: teach from your general knowledge, accurately and clearly.',
+    TUTOR_LANGUAGE_RULES[language],
+    'Reply in plain Markdown only (headings, bold, bullets, clean math notation). Do NOT wrap the reply in JSON or code fences.',
+    'Optionally, as the very last line, add: FOLLOW_UPS: <short follow-up question 1> | <short follow-up question 2>',
+  ].join('\n');
+
+  const buildInput = (includeHistory: boolean, docChars: number, concise: boolean) =>
+    [
+      includeHistory && histText ? `Conversation History:\n${histText}` : '',
+      docContext ? `Attached Document Excerpts:\n${docContext.slice(0, docChars)}` : '',
+      isShortTopic
+        ? `Student typed a short topic: "${trimmedQuestion}". Explain this topic directly: what it is, how it works, a simple example, and why it matters.`
+        : `Student Question: ${question}`,
+      concise ? 'Answer concisely now, in under 350 words, with the key definition/idea first.' : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+  const attempt = async (opts: {
+    model?: string;
+    thinking: 'minimal' | 'low';
+    maxTokens: number;
+    timeoutMs: number;
+    includeHistory: boolean;
+    docChars: number;
+    concise: boolean;
+  }): Promise<string> => {
+    const interaction = await withTimeout(
+      client.interactions.create(
+        {
+          model: opts.model || GEMINI_MODEL,
+          system_instruction: systemInstruction,
+          input: buildInput(opts.includeHistory, opts.docChars, opts.concise),
+          generation_config: { thinking_level: opts.thinking, max_output_tokens: opts.maxTokens },
+          store: false,
         },
-        generation_config: { thinking_level: 'low' },
-        store: false,
-      }, NO_SDK_RETRY)
+        NO_SDK_RETRY
+      ),
+      opts.timeoutMs
     );
-    const parsedOut = JSON.parse((interaction.output_text ?? '{}').trim());
-    const citations = documentChunks.slice(0, 3).map((c) => ({
-      fileName: documentName || 'Attached PDF',
-      pageStart: c.pageStart,
-      pageEnd: c.pageEnd,
-      excerpt: c.text.slice(0, 240).trim() + (c.text.length > 240 ? '…' : ''),
-    }));
-    res.json({
-      answer: typeof parsedOut.answer === 'string' ? parsedOut.answer : 'Could not generate a response.',
-      citations,
-      followUps: Array.isArray(parsedOut.followUps) ? parsedOut.followUps.slice(0, 3) : [],
-    });
-  } catch (err) {
-    const info = classifyGeminiError(err);
-    res.status(info.status).json({ code: info.code, message: info.message });
+    const text = (interaction.output_text ?? '').trim();
+    // Empty or degenerate placeholder text counts as a failed attempt so
+    // the next stage retries instead of surfacing it to the student.
+    if (!isUsableTutorAnswer(parseTutorReply(text).answer)) throw new Error('EMPTY_OUTPUT');
+    return text;
+  };
+
+  const codeOf = (err: unknown): string =>
+    err instanceof Error && err.message === 'EMPTY_OUTPUT'
+      ? 'EMPTY_OUTPUT'
+      : classifyGeminiError(err).code;
+  const NON_RETRYABLE = new Set(['QUOTA_EXHAUSTED', 'AUTH_ERROR', 'MODEL_NOT_FOUND']);
+
+  const baseOpts = {
+    thinking: (mode === 'detailed' || mode === 'exam' || mode === 'step_by_step' ? 'low' : 'minimal') as 'low' | 'minimal',
+    maxTokens: mode === 'detailed' ? 1100 : 850,
+    timeoutMs: 20000,
+    includeHistory: true,
+    docChars: 16000,
+    concise: false,
+  };
+
+  // v15 quota-saver: ONE lite-model call (the old race burned 2x quota
+  // per question). A single shorter retry runs only if the first fails
+  // with a retryable error — never on quota/auth errors.
+  const stages: Array<() => Promise<string>> = [
+    () => attempt({ ...baseOpts, model: 'gemini-3.5-flash-lite' }),
+    () =>
+      attempt({
+        model: 'gemini-3.5-flash-lite',
+        thinking: 'minimal',
+        maxTokens: 650,
+        timeoutMs: 13000,
+        includeHistory: false,
+        docChars: 6000,
+        concise: true,
+      }),
+  ];
+
+  let lastCode = 'UNAVAILABLE';
+  for (const stage of stages) {
+    try {
+      const raw = await stage();
+      const { answer, followUps } = parseTutorReply(raw);
+      if (isUsableTutorAnswer(answer)) {
+        res.json({ answer, citations, followUps, source: 'ai' });
+        return;
+      }
+      lastCode = 'EMPTY_OUTPUT';
+    } catch (err) {
+      // Promise.any wraps the race failures; inspect every underlying error.
+      const errors =
+        err instanceof AggregateError && Array.isArray(err.errors) ? err.errors : [err];
+      const codes = errors.map(codeOf);
+      lastCode = codes[0] ?? 'UNAVAILABLE';
+      // Quota/auth/missing-model will not heal by retrying — but only stop
+      // when EVERY attempt in the stage failed that way.
+      if (codes.length > 0 && codes.every((code) => NON_RETRYABLE.has(code))) break;
+    }
   }
+  sendLocalFallback(lastCode);
 });
 
 app.post('/api/ai/parse-answer-key', async (req: Request, res: Response) => {
@@ -2050,7 +2417,7 @@ app.post('/api/ai/parse-answer-key', async (req: Request, res: Response) => {
         model: GEMINI_MODEL,
         system_instruction:
           'Extract a structured draft answer key from teacher-provided text for manual review. Do NOT invent answers not present in the text. Assign accurate question types (mcq, true_false, fill_blank, numerical, short_answer, long_answer), maxMarks (default 2 if unspecified), expectedAnswer, markingCriteria, and explanation.',
-        input: `Assignment: ${assignmentTitle}\n\nRaw Answer Key Text:\n${rawText.slice(0, 30000)}`,
+        input: `Assignment: ${assignmentTitle}\n\nRaw Answer Key Text:\n${rawText.slice(0, 18000)}`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -2081,7 +2448,7 @@ app.post('/api/ai/parse-answer-key', async (req: Request, res: Response) => {
             required: ['questions'],
           },
         },
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -2091,6 +2458,66 @@ app.post('/api/ai/parse-answer-key', async (req: Request, res: Response) => {
     const info = classifyGeminiError(err);
     res.status(info.status).json({ code: info.code, message: info.message });
   }
+});
+
+
+// --- v16: Self-evaluation (question paper + student answer sheet) -------
+// One lite call grades the whole paper question-by-question. Cached.
+const evaluatePaperReqSchema = z.object({
+  title: z.string().min(1).max(200).default('Self Evaluation'),
+  questionText: z.string().min(10).max(24000),
+  answerText: z.string().min(5).max(24000),
+  totalMarks: z.number().min(1).max(500),
+});
+app.post('/api/ai/evaluate-paper', async (req: Request, res: Response) => {
+  const parsed = evaluatePaperReqSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ code: 'INVALID_INPUT', message: 'Question paper + answer sheet text thevai.' }); return; }
+  const { title, questionText, answerText, totalMarks } = parsed.data;
+  const cacheKey = `evalpaper:${totalMarks}:${questionText.length}:${answerText.length}:${questionText.slice(0,120)}:${answerText.slice(0,120)}`;
+  const cached = getTimedCache<Record<string, unknown>>(aiResponseCache, cacheKey);
+  if (cached) { res.json({ ...cached, cached: true }); return; }
+  const client = getAIClient(res); if (!client) return;
+  try {
+    const out = await runDeduplicated(cacheKey, async () => {
+      const interaction = await withTransientRetry(() => client.interactions.create({
+        model: GEMINI_MODEL,
+        system_instruction: [
+          'You are a strict, fair exam evaluator. Grade the student answer sheet against the question paper.',
+          `Total marks for the paper: ${totalMarks}. Split marks per question as printed in the paper; if not printed, split ${totalMarks} sensibly across questions.`,
+          'For each question: awardedMarks (0.5 steps, never above maxMarks), feedback, missingPoints, improvement tip.',
+          'Award marks for correct concepts/reasoning, partial marks when justified. Do not invent answers the student did not write.',
+        ].join('\n'),
+        input: `Title: ${title}\n\nQUESTION PAPER:\n${questionText}\n\nSTUDENT ANSWER SHEET:\n${answerText}`,
+        response_format: { type: 'text', mime_type: 'application/json', schema: {
+          type: 'object',
+          properties: {
+            items: { type: 'array', items: { type: 'object', properties: {
+              number: { type: 'number' }, question: { type: 'string' }, studentAnswer: { type: 'string' },
+              awardedMarks: { type: 'number' }, maxMarks: { type: 'number' },
+              feedback: { type: 'string' }, missingPoints: { type: 'array', items: { type: 'string' } },
+              improvement: { type: 'string' },
+            }, required: ['number','question','awardedMarks','maxMarks','feedback','missingPoints','improvement'] } },
+            overallFeedback: { type: 'string' },
+          }, required: ['items','overallFeedback'] } },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 2600 },
+        store: false,
+      }, NO_SDK_RETRY), 40000);
+      return JSON.parse((interaction.output_text ?? '{}').trim());
+    });
+    const items = (Array.isArray(out.items) ? out.items : []).map((i: any, idx: number) => {
+      const maxMarks = Math.max(0.5, Number(i.maxMarks) || 1);
+      return { number: Number(i.number) || idx + 1, question: String(i.question || ''), studentAnswer: String(i.studentAnswer || ''),
+        awardedMarks: Math.max(0, Math.min(maxMarks, Math.round((Number(i.awardedMarks) || 0) * 2) / 2)), maxMarks,
+        feedback: String(i.feedback || ''), missingPoints: Array.isArray(i.missingPoints) ? i.missingPoints.slice(0,6).map(String) : [],
+        improvement: String(i.improvement || '') };
+    });
+    if (!items.length) { res.status(502).json({ code: 'EMPTY_OUTPUT', message: 'AI evaluation empty-a vandhuchu, retry pannunga.' }); return; }
+    const payload = { items, totalAwarded: Math.round(items.reduce((a: number, i: any) => a + i.awardedMarks, 0) * 2) / 2,
+      totalMax: items.reduce((a: number, i: any) => a + i.maxMarks, 0),
+      overallFeedback: String(out.overallFeedback || ''), source: 'ai' };
+    setTimedCache(aiResponseCache, cacheKey, payload, AI_CACHE_TTL_MS);
+    res.json(payload);
+  } catch (err) { const info = classifyGeminiError(err); res.status(info.status).json({ code: info.code, message: info.message }); }
 });
 
 app.post('/api/ai/evaluate', async (req: Request, res: Response) => {
@@ -2154,7 +2581,7 @@ app.post('/api/ai/evaluate', async (req: Request, res: Response) => {
             required: ['awardedMarks', 'feedback', 'missingPoints', 'confidence', 'needsReview'],
           },
         },
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 1400 },
         store: false,
       }, NO_SDK_RETRY)
     );
@@ -2178,7 +2605,10 @@ app.post('/api/ai/evaluate', async (req: Request, res: Response) => {
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
+    // Variable specifier: keeps Vite (dev-only) out of the Vercel
+    // serverless function bundle, which only needs the /api routes.
+    const viteModuleId: string = 'vite';
+    const { createServer: createViteServer } = await import(viteModuleId);
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -2203,4 +2633,17 @@ async function startServer() {
   });
 }
 
-startServer();
+// Exported for Vercel serverless (api/index.ts re-exports this app) and for
+// tests. Listening only happens when this file is run directly
+// (`npm run dev` / `npm start`) and never on Vercel, where the platform
+// invokes the exported app as a function instead.
+export { app };
+export default app;
+
+const isRunDirectly =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === __filename;
+
+if (isRunDirectly && !process.env.VERCEL) {
+  startServer();
+}

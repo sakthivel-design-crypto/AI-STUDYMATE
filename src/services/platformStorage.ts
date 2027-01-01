@@ -10,6 +10,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import {
+  defaultStorage,
+  parseVersioned,
+  wrapVersioned,
+  writeWithQuotaFallback,
+} from '../utils/persistence';
 import type {
   AnswerKey,
   AppNotification,
@@ -24,7 +30,12 @@ import type {
   YouTubeStudyItem,
 } from '../types';
 
-const PLATFORM_GUEST_KEY = 'studymate_platform_guest_v1';
+export const PLATFORM_GUEST_KEY = 'studymate_platform_guest_v1';
+
+/** Per-account local cache key (see storageService.userCacheKey). */
+export function platformUserCacheKey(uid: string): string {
+  return `studymate_platform_user_v2:${uid}`;
+}
 
 export interface PlatformGuestData {
   enrollments: LearningEnrollment[];
@@ -50,60 +61,165 @@ export function makeDefaultPlanner(ownerId = 'guest'): StudyPlannerData {
   };
 }
 
-export function loadPlatformGuestData(): PlatformGuestData {
-  try {
-    const raw = localStorage.getItem(PLATFORM_GUEST_KEY);
-    if (!raw) throw new Error('empty');
-    const p = JSON.parse(raw);
-    return {
-      enrollments: Array.isArray(p.enrollments) ? p.enrollments : [],
-      youtubeItems: Array.isArray(p.youtubeItems) ? p.youtubeItems : [],
-      tutorSessions: Array.isArray(p.tutorSessions) ? p.tutorSessions : [],
-      notes: Array.isArray(p.notes) ? p.notes : [],
-      planner: p.planner && typeof p.planner === 'object' ? p.planner : makeDefaultPlanner('guest'),
-      notifications: Array.isArray(p.notifications) ? p.notifications : [],
-      classes: Array.isArray(p.classes) ? p.classes : [],
-      assignments: Array.isArray(p.assignments) ? p.assignments : [],
-      answerKeys: Array.isArray(p.answerKeys) ? p.answerKeys : [],
-      submissions: Array.isArray(p.submissions) ? p.submissions : [],
-      evaluations: Array.isArray(p.evaluations) ? p.evaluations : [],
-    };
-  } catch {
-    return {
-      enrollments: [],
-      youtubeItems: [],
-      tutorSessions: [],
-      notes: [],
-      planner: makeDefaultPlanner('guest'),
-      notifications: [],
-      classes: [],
-      assignments: [],
-      answerKeys: [],
-      submissions: [],
-      evaluations: [],
-    };
-  }
+export function emptyPlatformData(): PlatformGuestData {
+  return {
+    enrollments: [],
+    youtubeItems: [],
+    tutorSessions: [],
+    notes: [],
+    planner: makeDefaultPlanner('guest'),
+    notifications: [],
+    classes: [],
+    assignments: [],
+    answerKeys: [],
+    submissions: [],
+    evaluations: [],
+  };
 }
 
-export function savePlatformGuestData(data: PlatformGuestData): void {
-  try {
-    const compact: PlatformGuestData = {
-      ...data,
-      youtubeItems: data.youtubeItems.slice(0, 15).map((y) => ({
-        ...y,
-        segments: y.segments.slice(0, 200),
+export function loadPlatformGuestData(
+  key: string = PLATFORM_GUEST_KEY
+): PlatformGuestData {
+  const parsed = parseVersioned(defaultStorage()?.getItem(key) ?? null);
+  if (!parsed) return emptyPlatformData();
+  const p = parsed.data;
+  const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+  const planner =
+    p.planner && typeof p.planner === 'object'
+      ? (p.planner as StudyPlannerData)
+      : makeDefaultPlanner('guest');
+  return {
+    enrollments: arr(p.enrollments),
+    youtubeItems: arr(p.youtubeItems),
+    tutorSessions: arr(p.tutorSessions),
+    notes: arr(p.notes),
+    planner: {
+      ...makeDefaultPlanner(planner.ownerId || 'guest'),
+      ...planner,
+      schedule: arr(planner.schedule),
+      goals: arr(planner.goals),
+      exams: arr(planner.exams),
+    },
+    notifications: arr(p.notifications),
+    classes: arr(p.classes),
+    assignments: arr(p.assignments),
+    answerKeys: arr(p.answerKeys),
+    submissions: arr(p.submissions),
+    evaluations: arr(p.evaluations),
+  };
+}
+
+interface PlatformPrune {
+  ytItems: number;
+  ytSegments: number;
+  ytTextCap: number;
+  ytNotesCap: number;
+  tutorSessions: number;
+  tutorMessages: number;
+  notes: number;
+  noteCap: number;
+  listCap: number;
+}
+
+function compactPlatform(data: PlatformGuestData, prune: PlatformPrune): PlatformGuestData {
+  const capText = (v: unknown, cap: number) =>
+    typeof v === 'string' ? v.slice(0, cap) : v;
+  return {
+    enrollments: data.enrollments.slice(0, prune.listCap),
+    youtubeItems: data.youtubeItems.slice(0, prune.ytItems).map((y) => ({
+      ...y,
+      segments: (y.segments || []).slice(0, prune.ytSegments),
+      fullText: (y.fullText || '').slice(0, prune.ytTextCap),
+      // generatedNotes hold YouTube notes + mark-wise Q&A JSON: keep them,
+      // they are the user's generated study material.
+      generatedNotes: Object.fromEntries(
+        Object.entries(y.generatedNotes || {}).map(([k, v]) => [
+          k,
+          { ...v, content: (v.content || '').slice(0, prune.ytNotesCap) },
+        ])
+      ),
+    })),
+    tutorSessions: data.tutorSessions.slice(0, prune.tutorSessions).map((t) => ({
+      ...t,
+      messages: (t.messages || []).slice(-prune.tutorMessages).map((m) => ({
+        ...m,
+        content: (m.content || '').slice(0, 8000),
       })),
-      tutorSessions: data.tutorSessions.slice(0, 20).map((t) => ({
-        ...t,
-        messages: t.messages.slice(-30),
+    })),
+    notes: data.notes.slice(0, prune.notes).map((n) => ({
+      ...n,
+      content: (n.content || '').slice(0, prune.noteCap),
+    })),
+    planner: data.planner,
+    notifications: data.notifications.slice(0, 40),
+    classes: data.classes.slice(0, prune.listCap).map((c) => ({
+      ...c,
+      materials: (c.materials || []).slice(0, 30).map((m) => ({
+        ...m,
+        content: capText(m.content, prune.noteCap) as string,
       })),
-      notes: data.notes.slice(0, 60),
-      notifications: data.notifications.slice(0, 40),
-    };
-    localStorage.setItem(PLATFORM_GUEST_KEY, JSON.stringify(compact));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
+    })),
+    assignments: data.assignments.slice(0, prune.listCap).map((a) => ({
+      ...a,
+      questionText: capText(a.questionText, prune.noteCap) as string | undefined,
+    })),
+    answerKeys: data.answerKeys.slice(0, prune.listCap).map((k) => ({
+      ...k,
+      rawText: capText(k.rawText, prune.noteCap) as string | undefined,
+      questions: (k.questions || []).slice(0, 100),
+    })),
+    submissions: data.submissions.slice(0, prune.listCap),
+    evaluations: data.evaluations.slice(0, prune.listCap),
+  };
+}
+
+/**
+ * Persist platform data with quota-tiered pruning (see saveGuestSnapshot).
+ * Returns the tier written or -1. Previously one QuotaExceededError (easy
+ * with YouTube transcripts + Q&A) silently dropped notes/planner/tutor too.
+ */
+export function savePlatformGuestData(
+  data: PlatformGuestData,
+  key: string = PLATFORM_GUEST_KEY
+): number {
+  const tiers: Array<() => unknown> = [
+    () =>
+      wrapVersioned({
+        ...compactPlatform(data, {
+          ytItems: 20, ytSegments: 300, ytTextCap: 120000, ytNotesCap: 60000,
+          tutorSessions: 30, tutorMessages: 40, notes: 100, noteCap: 60000,
+          listCap: 60,
+        }),
+      }),
+    () =>
+      wrapVersioned({
+        ...compactPlatform(data, {
+          ytItems: 12, ytSegments: 80, ytTextCap: 20000, ytNotesCap: 30000,
+          tutorSessions: 15, tutorMessages: 20, notes: 60, noteCap: 15000,
+          listCap: 40,
+        }),
+      }),
+    () =>
+      wrapVersioned({
+        ...compactPlatform(data, {
+          ytItems: 10, ytSegments: 0, ytTextCap: 3000, ytNotesCap: 20000,
+          tutorSessions: 10, tutorMessages: 10, notes: 40, noteCap: 4000,
+          listCap: 25,
+        }),
+      }),
+    // Last resort: planner/exams, note titles and enrollments survive.
+    () =>
+      wrapVersioned({
+        ...emptyPlatformData(),
+        enrollments: data.enrollments.slice(0, 40),
+        notes: data.notes.slice(0, 40).map((n) => ({ ...n, content: (n.content || '').slice(0, 1000) })),
+        planner: data.planner,
+        youtubeItems: data.youtubeItems.slice(0, 10).map((y) => ({
+          ...y, segments: [], fullText: '', generatedNotes: y.generatedNotes || {},
+        })),
+      }),
+  ];
+  return writeWithQuotaFallback(defaultStorage(), key, tiers);
 }
 
 function safeId(input: string): string {

@@ -1,183 +1,291 @@
-import React from 'react';
-import { X } from 'lucide-react';
-import { AppProvider, useApp } from './context/AppContext';
+import React, { Suspense, lazy, useEffect } from 'react';
+import {
+  CircleCheck,
+  CircleX,
+  Info,
+  TriangleAlert,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import { AppProvider, useApp, type ToastNotice } from './context/AppContext';
+import type { AppView } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { Logo } from './components/Logo';
 import { Navigation } from './components/Navigation';
-import { NotificationsDrawer } from './components/NotificationsDrawer';
-import { HomeView } from './components/HomeView';
-import { DashboardView } from './components/DashboardView';
-import { MyLearningView } from './components/MyLearningView';
-import { DocumentsView } from './components/DocumentsView';
-import { YouTubeLearningView } from './components/YouTubeLearningView';
-import { NotesView } from './components/NotesView';
-import { AITutorView } from './components/AITutorView';
-import { AssignmentsView } from './components/AssignmentsView';
-import { AnswerEvaluationView } from './components/AnswerEvaluationView';
-import { QuizView } from './components/QuizView';
-import { FlashcardsView } from './components/FlashcardsView';
-import { StudyPlannerView } from './components/StudyPlannerView';
-import { AnalyticsView } from './components/AnalyticsView';
-import { TeacherPortalView } from './components/TeacherPortalView';
-import { AchievementsView } from './components/AchievementsView';
-import { ProfileSettingsView } from './components/ProfileSettingsView';
-import { AuthModal } from './components/AuthModal';
-import { LevelUpModal } from './components/LevelUpModal';
-import { OfflineIndicator } from './components/PWAInstallBanner';
 import { BackNavBar } from './components/BackNavBar';
 import { LandingPageView } from './components/LandingPageView';
+import { SectionArtBackground } from './components/SectionArtBackground';
+import { DashboardView } from './components/DashboardView';
+import { AuthModal } from './components/AuthModal';
+import { NotificationsDrawer } from './components/NotificationsDrawer';
+import { LevelUpModal } from './components/LevelUpModal';
+import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallBanner';
 
-const AppShell: React.FC = () => {
-  const {
-    view,
-    setView,
-    sidebarCollapsed,
-    toasts,
-    dismissToast,
-    unsavedPrompt,
-    confirmDiscardUnsaved,
-    cancelDiscardUnsaved,
-  } = useApp();
+/**
+ * Layout contract with Navigation.tsx:
+ *  - Expanded sidebar is w-72 -> content column gets lg:pl-72
+ *  - Minimized sidebar fully hidden -> content full width lg:pl-0,
+ *    reopened from the 3-dot button in the top bar (desktop).
+ *  - Below lg the sidebar is an overlay drawer, so no left padding.
+ */
+
+
+// v15 speed: heavy section views code-split — first load only ships
+// landing + dashboard + shell; each section loads on first open.
+const MyLearningView = lazy(() => import('./components/MyLearningView').then((m) => ({ default: m.MyLearningView })));
+const DocumentsView = lazy(() => import('./components/DocumentsView').then((m) => ({ default: m.DocumentsView })));
+const SubjectsView = lazy(() => import('./components/SubjectsView').then((m) => ({ default: m.SubjectsView })));
+const YouTubeLearningView = lazy(() => import('./components/YouTubeLearningView').then((m) => ({ default: m.YouTubeLearningView })));
+const NotesView = lazy(() => import('./components/NotesView').then((m) => ({ default: m.NotesView })));
+const AITutorView = lazy(() => import('./components/AITutorView').then((m) => ({ default: m.AITutorView })));
+const AssignmentsView = lazy(() => import('./components/AssignmentsView').then((m) => ({ default: m.AssignmentsView })));
+const AnswerEvaluationView = lazy(() => import('./components/AnswerEvaluationView').then((m) => ({ default: m.AnswerEvaluationView })));
+const QuizView = lazy(() => import('./components/QuizView').then((m) => ({ default: m.QuizView })));
+const FlashcardsView = lazy(() => import('./components/FlashcardsView').then((m) => ({ default: m.FlashcardsView })));
+const StudyPlannerView = lazy(() => import('./components/StudyPlannerView').then((m) => ({ default: m.StudyPlannerView })));
+const AnalyticsView = lazy(() => import('./components/AnalyticsView').then((m) => ({ default: m.AnalyticsView })));
+const TeacherPortalView = lazy(() => import('./components/TeacherPortalView').then((m) => ({ default: m.TeacherPortalView })));
+const AchievementsView = lazy(() => import('./components/AchievementsView').then((m) => ({ default: m.AchievementsView })));
+const ProfileSettingsView = lazy(() => import('./components/ProfileSettingsView').then((m) => ({ default: m.ProfileSettingsView })));
+const DailyChallengeView = lazy(() => import('./components/DailyAndLeaderboardViews').then((m) => ({ default: m.DailyChallengeView })));
+const LeaderboardView = lazy(() => import('./components/DailyAndLeaderboardViews').then((m) => ({ default: m.LeaderboardView })));
+const ExamCountdownView = lazy(() => import('./components/ToolViews').then((m) => ({ default: m.ExamCountdownView })));
+const FocusTimerView = lazy(() => import('./components/ToolViews').then((m) => ({ default: m.FocusTimerView })));
+const PhotoDoubtView = lazy(() => import('./components/ToolViews').then((m) => ({ default: m.PhotoDoubtView })));
+const ProgressCardView = lazy(() => import('./components/ToolViews').then((m) => ({ default: m.ProgressCardView })));
+const SpinLearnView = lazy(() => import('./components/ToolViews').then((m) => ({ default: m.SpinLearnView })));
+const TimetableView = lazy(() => import('./components/ToolViews').then((m) => ({ default: m.TimetableView })));
+
+const ViewLoading: React.FC = () => (
+  <div className="space-y-4 py-6" aria-label="Loading section">
+    <div className="h-8 w-1/3 animate-pulse rounded-xl bg-slate-200/80 dark:bg-white/10" />
+    <div className="h-40 animate-pulse rounded-3xl bg-slate-200/70 dark:bg-white/[0.07]" />
+    <div className="h-40 animate-pulse rounded-3xl bg-slate-200/60 dark:bg-white/[0.05]" />
+  </div>
+);
+
+const renderView = (view: Exclude<AppView, 'landing'>): React.ReactNode => {
+  switch (view) {
+    case 'dashboard':
+      return <DashboardView />;
+    case 'learning':
+      return <MyLearningView />;
+    case 'documents':
+      return <DocumentsView />;
+    case 'subjects':
+      return <SubjectsView />;
+    case 'youtube':
+      return <YouTubeLearningView />;
+    case 'notes':
+      return <NotesView />;
+    case 'tutor':
+      return <AITutorView />;
+    case 'assignments':
+      return <AssignmentsView />;
+    case 'evaluation':
+      return <AnswerEvaluationView />;
+    case 'quizzes':
+      return <QuizView />;
+    case 'flashcards':
+      return <FlashcardsView />;
+    case 'planner':
+      return <StudyPlannerView />;
+    case 'analytics':
+      return <AnalyticsView />;
+    case 'teacher':
+      return <TeacherPortalView />;
+    case 'achievements':
+      return <AchievementsView />;
+    case 'daily':
+      return <DailyChallengeView />;
+    case 'leaderboard':
+      return <LeaderboardView />;
+    case 'profile':
+      return <ProfileSettingsView />;
+    case 'photo-doubt':
+      return <PhotoDoubtView />;
+    case 'spin-learn':
+      return <SpinLearnView />;
+    case 'focus-timer':
+      return <FocusTimerView />;
+    case 'exam-countdown':
+      return <ExamCountdownView />;
+    case 'progress-card':
+      return <ProgressCardView />;
+    case 'timetable':
+      return <TimetableView />;
+    default:
+      return <DashboardView />;
+  }
+};
+
+const TOAST_STYLES: Record<ToastNotice['kind'], { icon: LucideIcon; iconClass: string; ringClass: string }> = {
+  success: {
+    icon: CircleCheck,
+    iconClass: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-300',
+    ringClass: 'ring-emerald-200/80 dark:ring-emerald-300/25',
+  },
+  error: {
+    icon: CircleX,
+    iconClass: 'bg-rose-100 text-rose-600 dark:bg-rose-400/15 dark:text-rose-300',
+    ringClass: 'ring-rose-200/80 dark:ring-rose-300/25',
+  },
+  warning: {
+    icon: TriangleAlert,
+    iconClass: 'bg-amber-100 text-amber-600 dark:bg-amber-400/15 dark:text-amber-300',
+    ringClass: 'ring-amber-200/80 dark:ring-amber-300/25',
+  },
+  info: {
+    icon: Info,
+    iconClass: 'bg-[#EEF2FF] text-[#2563EB] dark:bg-[#A5B4FC]/15 dark:text-[#A5B4FC]',
+    ringClass: 'ring-[#A5B4FC]/40 dark:ring-[#A5B4FC]/25',
+  },
+};
+
+const ToastStack: React.FC = () => {
+  const { toasts, dismissToast } = useApp();
+  if (toasts.length === 0) return null;
 
   return (
-    <div className="relative min-h-screen flex flex-col text-slate-900 dark:text-slate-100 transition-colors duration-200 overflow-x-clip">
-      {view === 'landing' ? (
-        <LandingPageView />
-      ) : (
-        <>
-          {/* Subtle 3D liquid-glass ambient orbs & realistic floating water droplets */}
-          <div aria-hidden="true" className="no-print pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-            <div className="float-orb hidden sm:block absolute -top-24 -left-24 w-96 h-96 rounded-full bg-[#75CFF0]/30 dark:bg-[#36B9E8]/14 blur-3xl" />
-            <div className="hidden md:block absolute top-1/3 -right-28 w-[30rem] h-[30rem] rounded-full bg-[#B7E8F8]/42 dark:bg-[#0D78AD]/22 blur-3xl" />
-            <div className="hidden lg:block absolute -bottom-24 left-1/3 w-80 h-80 rounded-full bg-[#DFF5FF]/65 dark:bg-[#75CFF0]/10 blur-3xl" />
-            {/* Floating 3D glass water droplet spheres */}
-            <div className="glass-droplet float-gentle hidden xl:block absolute top-24 right-[6%] w-14 h-14 opacity-60" />
-            <div className="glass-droplet float-orb hidden xl:block absolute bottom-28 right-[14%] w-9 h-9 opacity-50" />
-            <div className="glass-droplet float-gentle hidden 2xl:block absolute top-[55%] left-[275px] w-7 h-7 opacity-45" />
-          </div>
-
-          <Navigation />
-
+    <div
+      aria-live="polite"
+      className="no-print pointer-events-none fixed bottom-24 right-4 z-[90] flex w-[min(92vw,360px)] flex-col gap-2.5 sm:right-6 lg:bottom-6"
+    >
+      {toasts.map((toast) => {
+        const style = TOAST_STYLES[toast.kind];
+        const Icon = style.icon;
+        return (
           <div
-            className={`flex-1 flex flex-col transition-[padding] duration-200 ${
-              sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-[256px]'
-            }`}
+            key={toast.id}
+            role="status"
+            className={`liquid-glass page-enter-3d pointer-events-auto flex items-start gap-3 rounded-2xl bg-white/85 dark:bg-[#1E2642]/95 px-4 py-3 shadow-[0_24px_48px_-20px_rgba(11,16,32,0.65)] ring-1 backdrop-blur-xl ${style.ringClass}`}
           >
-            <main key={view} className="page-enter flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 py-5 sm:py-7">
-              <BackNavBar />
-              {view === 'home' && <HomeView />}
-              {view === 'dashboard' && <DashboardView />}
-              {(view === 'learning' || view === 'subjects') && <MyLearningView />}
-              {view === 'documents' && <DocumentsView />}
-              {view === 'youtube' && <YouTubeLearningView />}
-              {view === 'notes' && <NotesView />}
-              {view === 'tutor' && <AITutorView />}
-              {view === 'assignments' && <AssignmentsView />}
-              {view === 'evaluation' && <AnswerEvaluationView />}
-              {view === 'quizzes' && <QuizView />}
-              {view === 'flashcards' && <FlashcardsView />}
-              {view === 'planner' && <StudyPlannerView />}
-              {view === 'analytics' && <AnalyticsView />}
-              {view === 'teacher' && <TeacherPortalView />}
-              {view === 'achievements' && <AchievementsView initialTab="badges" />}
-              {view === 'daily' && <AchievementsView initialTab="daily" />}
-              {view === 'leaderboard' && <AchievementsView initialTab="leaderboard" />}
-              {view === 'profile' && <ProfileSettingsView />}
-            </main>
-
-            <footer className="no-print border-t border-slate-200/80 dark:border-slate-800/80 bg-white/40 dark:bg-[#0B1B2E]/50 backdrop-blur-md py-5">
-              <div className="mx-auto max-w-7xl px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-                <p>AI StudyMate — Student Learning &amp; Teacher Assessment Platform</p>
-                <div className="flex flex-wrap items-center justify-center gap-4">
-                  <button type="button" onClick={() => setView('youtube')} className="hover:text-[#1875AD] dark:hover:text-[#87CEEB] transition-colors">
-                    YouTube Learning
-                  </button>
-                  <button type="button" onClick={() => setView('tutor')} className="hover:text-[#1875AD] dark:hover:text-[#87CEEB] transition-colors">
-                    AI Tutor
-                  </button>
-                  <button type="button" onClick={() => setView('teacher')} className="hover:text-[#1875AD] dark:hover:text-[#87CEEB] transition-colors">
-                    Teacher Portal
-                  </button>
-                  <button type="button" onClick={() => setView('profile')} className="hover:text-[#1875AD] dark:hover:text-[#87CEEB] transition-colors">
-                    Settings
-                  </button>
-                </div>
-              </div>
-            </footer>
-          </div>
-        </>
-      )}
-
-      {/* Toast Notifications */}
-      <div
-        aria-live="polite"
-        className="no-print fixed bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm"
-      >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-xs font-medium text-slate-800 dark:text-slate-100 shadow-lg backdrop-blur-md"
-          >
-            <span className="flex-1">{t.title}</span>
+            <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${style.iconClass}`}>
+              <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+            </span>
+            <p className="min-w-0 flex-1 pt-1 text-sm font-semibold leading-snug text-[#0F172A] dark:text-[#E8ECF8]">
+              {toast.title}
+            </p>
             <button
               type="button"
-              onClick={() => dismissToast(t.id)}
+              onClick={() => dismissToast(toast.id)}
               aria-label="Dismiss notification"
-              className="text-slate-400 hover:text-[#E63946] transition-colors"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/70 dark:hover:bg-white/10 hover:text-[#0F172A] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A5B4FC] cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
-        ))}
-      </div>
-
-      {unsavedPrompt && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="unsaved-dialog-title"
-          className="no-print fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 backdrop-blur-sm p-4"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-white/95 dark:border-[#75CFF0]/35 bg-white/95 dark:bg-[#0D2F47]/95 shadow-[0_24px_60px_-16px_rgba(18,59,86,0.45)] backdrop-blur-xl p-6 space-y-4">
-            <h2 id="unsaved-dialog-title" className="font-display text-lg font-bold text-[#123B56] dark:text-white">
-              Leave with unsaved changes?
-            </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              {unsavedPrompt}
-            </p>
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={cancelDiscardUnsaved}
-                className="min-h-[38px] rounded-xl border border-[#B7E8F8] dark:border-slate-700 bg-white/80 dark:bg-slate-900 px-4 text-xs font-semibold text-[#123B56] dark:text-slate-200 hover:bg-[#DFF5FF] cursor-pointer"
-              >
-                Stay &amp; Keep Editing
-              </button>
-              <button
-                type="button"
-                onClick={confirmDiscardUnsaved}
-                className="min-h-[38px] rounded-xl bg-[#E63946] px-4 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
-              >
-                Discard &amp; Leave
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <NotificationsDrawer />
-      <OfflineIndicator />
-      <AuthModal />
-      <LevelUpModal />
+        );
+      })}
     </div>
   );
 };
 
-export default function App() {
+const UnsavedChangesDialog: React.FC = () => {
+  const { unsavedPrompt, confirmDiscardUnsaved, cancelDiscardUnsaved } = useApp();
+  if (!unsavedPrompt) return null;
+
   return (
-    <ErrorBoundary>
-      <AppProvider>
-        <AppShell />
-      </AppProvider>
-    </ErrorBoundary>
+    <div className="no-print fixed inset-0 z-[95] flex items-center justify-center bg-[#0B1020]/60 p-4 backdrop-blur-sm">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="unsaved-dialog-title"
+        aria-describedby="unsaved-dialog-description"
+        className="liquid-glass page-enter-3d max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl bg-white/90 dark:bg-[#0F172A]/95 p-6 shadow-[0_40px_90px_-30px_rgba(11,16,32,0.9)] ring-1 ring-white/80 dark:ring-[#A5B4FC]/25 backdrop-blur-2xl sm:p-7"
+      >
+        <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-600 dark:bg-amber-400/15 dark:text-amber-300 ring-1 ring-amber-200/80 dark:ring-amber-300/25">
+          <TriangleAlert className="h-6 w-6" aria-hidden="true" />
+        </span>
+        <h2
+          id="unsaved-dialog-title"
+          className="font-display mt-4 text-xl font-bold tracking-tight text-[#0F172A] dark:text-white"
+        >
+          Unsaved changes
+        </h2>
+        <p id="unsaved-dialog-description" className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+          {unsavedPrompt}
+        </p>
+        <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            autoFocus
+            onClick={cancelDiscardUnsaved}
+            className="inline-flex items-center justify-center rounded-2xl border border-white/90 dark:border-[#A5B4FC]/30 bg-white/80 dark:bg-white/[0.06] px-5 py-2.5 text-sm font-bold text-[#0F172A] dark:text-[#E8ECF8] shadow-[0_10px_24px_-14px_rgba(15,23,42,0.5)] backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-[#A5B4FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A5B4FC] cursor-pointer"
+          >
+            Keep editing
+          </button>
+          <button
+            type="button"
+            onClick={confirmDiscardUnsaved}
+            className="btn-3d inline-flex items-center justify-center rounded-2xl bg-gradient-to-r from-rose-500 to-rose-700 px-5 py-2.5 text-sm font-bold text-white shadow-[0_16px_32px_-14px_rgba(225,29,72,0.9)] ring-1 ring-rose-300/60 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_20px_40px_-14px_rgba(225,29,72,1)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 cursor-pointer"
+          >
+            Discard &amp; continue
+          </button>
+        </div>
+      </div>
+    </div>
   );
-}
+};
+
+const Shell: React.FC = () => {
+  const { view, sidebarCollapsed } = useApp();
+
+  // Every view starts at the top, like a fresh page.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [view]);
+
+  return (
+    <div
+      data-view-theme={view}
+      className="app-shell relative overflow-x-clip bg-[#F7F8FC] font-sans text-[#0F172A] dark:bg-[#0B1020] dark:text-[#E8ECF8]"
+    >
+      {/* Full-screen realistic 3D animated background for EVERY section,
+          landing included; crossfades when the view changes. This is the
+          main background layer (the old WebGL canvas sat behind it). */}
+      <SectionArtBackground view={view} />
+      <div aria-hidden="true" className="theme-ambient" />
+
+      {view === 'landing' ? (
+        <div className="relative z-10">
+          <LandingPageView />
+        </div>
+      ) : (
+        <div
+          className={`relative z-10 transition-[padding] duration-200 ${
+            sidebarCollapsed ? 'lg:pl-0' : 'lg:pl-72'
+          }`}
+        >
+          <Navigation />
+          <main className="shell-content-pad mx-auto w-full min-w-0 max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+            <BackNavBar />
+            <div key={view} className="page-enter-3d">
+              <Suspense fallback={<ViewLoading />}>{renderView(view)}</Suspense>
+            </div>
+            
+          </main>
+        </div>
+      )}
+
+      {/* Global overlays — always mounted, they self-hide when inactive */}
+      <AuthModal />
+      <NotificationsDrawer />
+      <LevelUpModal />
+      <PWAInstallBanner />
+      <OfflineIndicator />
+      <ToastStack />
+      <UnsavedChangesDialog />
+    </div>
+  );
+};
+
+const App: React.FC = () => (
+  <ErrorBoundary>
+    <AppProvider>
+      <Shell />
+    </AppProvider>
+  </ErrorBoundary>
+);
+
+export default App;

@@ -13,24 +13,24 @@ export const LevelUpModal: React.FC = () => {
       aria-label="Level up achievement"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
     >
-      <div className="relative w-full max-w-md rounded-2xl border border-blue-500/30 bg-white dark:bg-slate-900 p-7 text-center shadow-2xl">
+      <div className="relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto card-theme rounded-3xl border border-amber-400/40 bg-white dark:bg-slate-900 p-7 text-center shadow-2xl">
         <button
           type="button"
           onClick={dismissLevelUp}
           aria-label="Close celebration"
-          className="absolute right-4 top-4 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-100"
+          className="absolute right-4 top-4 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-100"
         >
           <X className="w-5 h-5" aria-hidden="true" />
         </button>
 
-        <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-br from-[#399CD1] to-[#1875AD] ring-2 ring-[#E63946]/35 text-white flex items-center justify-center shadow-[0_14px_30px_-8px_rgba(24,117,173,0.55)]">
+        <div className="badge-3d-unlocked mx-auto flex h-16 w-16 items-center justify-center rounded-2xl text-amber-900">
           <Trophy className="w-8 h-8" aria-hidden="true" />
         </div>
 
-        <p className="mt-4 text-xs font-medium text-blue-600 dark:text-blue-400">
+        <p className="mt-4 text-xs font-medium theme-accent-text">
           Milestone unlocked
         </p>
-        <h2 className="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-100">
+        <h2 className="font-display mt-1 text-2xl font-bold text-slate-900 dark:text-slate-100">
           Level {levelUpEvent.level} — {levelUpEvent.title}
         </h2>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
@@ -66,7 +66,7 @@ export const LevelUpModal: React.FC = () => {
         <button
           type="button"
           onClick={dismissLevelUp}
-          className="mt-6 w-full min-h-[44px] rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors"
+          className="mt-6 w-full min-h-[44px] rounded-xl btn-theme text-white text-sm font-semibold transition-colors"
         >
           Continue Learning
         </button>

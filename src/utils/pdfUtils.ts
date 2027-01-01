@@ -155,44 +155,79 @@ export function buildLocalExtractiveSummary(
   mode: SummaryMode,
   language: LanguageOption
 ): string {
+  // v15: clean, useful local summary — strip PDF header/footer/meta lines
+  // (sample-file banners, "Page 1 of 3", Subject/Class/Chapter lines),
+  // dedupe overlapping chunk sentences, rank by keyword frequency.
+  const META = /(sample (test )?file|ai studymate|page \d+ of \d+|subject\s*:|class\s*:\s*\d|chapter\s*:|study notes\b.*\|)/i;
+  const seen = new Set<string>();
   const sentences: Array<{ page: number; text: string }> = [];
   for (const chunk of chunks) {
-    const parts = chunk.text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length >= 25);
-    for (const s of parts) {
-      sentences.push({ page: chunk.pageStart, text: s });
+    const cleaned = chunk.text
+      .replace(/\|/g, '. ')
+      .replace(/\s+/g, ' ');
+    const parts = cleaned.split(/(?<=[.!?])\s+/).map((x) => x.trim());
+    for (const raw of parts) {
+      const text = raw.replace(/^[-•*\d.)\s]+/, '').trim();
+      if (text.length < 35 || text.length > 340) continue;
+      if (META.test(text)) continue;
+      if (!/[a-zA-Z\u0B80-\u0BFF]{3}/.test(text)) continue;
+      const key = text.toLowerCase().slice(0, 90);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sentences.push({ page: chunk.pageStart, text });
     }
   }
+  const title = fileName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
   const prefix =
     language === 'tamil'
-      ? `குறிப்பு: AI ஒதுக்கீடு கிடைக்காததால், "${fileName}" ஆவணத்திலிருந்து நேரடியாக எடுக்கப்பட்ட முக்கிய வாக்கியங்கள் கீழே கொடுக்கப்பட்டுள்ளன.\n\n`
-      : `Note: Offline extractive summary built directly from "${fileName}" (no generated content added).\n\n`;
+      ? `## ${title}\n\n_உள்ளூர் சுருக்கம் (AI limit mudinjiduchu — ஆவணத்திலிருந்து நேரடியாக எடுக்கப்பட்ட முக்கிய கருத்துகள்)._\n\n`
+      : `## ${title}\n\n_Local summary (AI limit reached — key points taken directly from your document, nothing invented)._\n\n`;
 
   if (!sentences.length) {
-    return `${prefix}No readable sentences were extracted from this document yet.`;
+    return `${prefix}No readable sentences were extracted from this document yet. Try a text-based PDF (not a scanned image).`;
   }
 
+  // Rank: keyword frequency + definition bonus, keep document order in output.
+  const freq = new Map<string, number>();
+  for (const snt of sentences) for (const w of tokenizeForSearch(snt.text)) freq.set(w, (freq.get(w) ?? 0) + 1);
+  const score = (t: string) =>
+    tokenizeForSearch(t).reduce((sum, w) => sum + Math.min(freq.get(w) ?? 0, 4), 0) +
+    (/\b(is defined as|refers to|is the process of|means|is called)\b/i.test(t) ? 12 : 0);
+  const ranked = sentences
+    .map((snt, i) => ({ ...snt, i, sc: score(snt.text) }))
+    .sort((a, b) => b.sc - a.sc);
+
+  const bullet = (snt: { page: number; text: string }) => `- ${snt.text} (p. ${snt.page})`;
+
   if (mode === 'definitions') {
-    const defs = sentences.filter((s) => /\b(is defined as|refers to|is the process of|means|is a)\b/i.test(s.text));
-    const list = (defs.length ? defs : sentences).slice(0, 8);
-    return `${prefix}Key Extracted Statements:\n${list.map((d) => `- ${d.text} (p. ${d.page})`).join('\n')}`;
+    const defs = ranked.filter((snt) => /\b(is defined as|refers to|is the process of|means|is called|is a|are)\b/i.test(snt.text));
+    const list = (defs.length ? defs : ranked).slice(0, 8).sort((a, b) => a.i - b.i);
+    return `${prefix}### Key Definitions & Statements\n\n${list.map(bullet).join('\n')}`;
   }
   if (mode === 'formulas') {
-    const formulas = sentences.filter((s) => /[=+\-*/^∑∫√]/.test(s.text));
-    if (!formulas.length) {
-      return `${prefix}No explicit formulas or equations were detected in the extracted text.`;
-    }
-    return `${prefix}Detected Equations & Rules:\n${formulas.slice(0, 10).map((f) => `- ${f.text} (p. ${f.page})`).join('\n')}`;
+    const formulas = sentences.filter((snt) => /[=+\-*/^∑∫√]|\b(law|equation|formula)\b/i.test(snt.text));
+    if (!formulas.length) return `${prefix}No explicit formulas or equations were detected in the extracted text.`;
+    return `${prefix}### Formulas, Laws & Rules\n\n${formulas.slice(0, 10).map(bullet).join('\n')}`;
   }
   if (mode === 'chapter' || mode === 'topic') {
-    return `${prefix}${chunks
-      .slice(0, 8)
-      .map((c, idx) => `Section ${idx + 1} (p. ${c.pageStart}${c.pageEnd > c.pageStart ? `-${c.pageEnd}` : ''})\n${c.text.slice(0, 320).trim()}…`)
-      .join('\n\n')}`;
+    const byPage = new Map<number, typeof sentences>();
+    for (const snt of sentences) byPage.set(snt.page, [...(byPage.get(snt.page) ?? []), snt]);
+    const sections = [...byPage.entries()].slice(0, 8).map(([page, list]) => {
+      const top = [...list].sort((a, b) => score(b.text) - score(a.text)).slice(0, 3);
+      return `### Page ${page}\n\n${top.map(bullet).join('\n')}`;
+    });
+    return `${prefix}${sections.join('\n\n')}`;
   }
-  const limit = mode === 'quick' ? 5 : mode === 'short' ? 6 : mode === 'conclusion' ? 4 : 10;
-  const pick =
-    mode === 'conclusion'
-      ? sentences.slice(-limit)
-      : sentences.slice(0, limit);
-  return `${prefix}${pick.map((s, i) => `${mode === 'points' ? `${i + 1}.` : '-'} ${s.text} (p. ${s.page})`).join('\n')}`;
+  const limit = mode === 'quick' ? 6 : mode === 'short' ? 7 : mode === 'conclusion' ? 4 : 10;
+  const pick = (mode === 'conclusion' ? ranked.slice(-limit) : ranked.slice(0, limit)).sort((a, b) => a.i - b.i);
+  const heading =
+    mode === 'exam' || mode === 'revision' ? '### Exam Revision Points'
+    : mode === 'conclusion' ? '### Conclusion Points'
+    : mode === 'points' ? '### Important Points'
+    : '### Key Points';
+  const body = pick.map((snt, i) => (mode === 'points' ? `${i + 1}. ${snt.text} (p. ${snt.page})` : bullet(snt))).join('\n');
+  const tail = mode === 'exam' || mode === 'revision'
+    ? '\n\n**Self-check:** Explain each point above in your own words without looking.'
+    : '';
+  return `${prefix}${heading}\n\n${body}${tail}`;
 }

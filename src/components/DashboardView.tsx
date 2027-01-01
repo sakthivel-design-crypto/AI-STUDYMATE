@@ -1,457 +1,1192 @@
 import React, { useMemo } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { SectionScene } from './SectionScene';
 import {
   ArrowRight,
+  BarChart3,
+  BookOpen,
+  Bot,
   CalendarClock,
-  ClipboardCheck,
+  CalendarDays,
+  CalendarRange,
+  Camera,
+  ClipboardList,
+  Clock,
+  FerrisWheel,
   FileText,
   Flame,
+  GraduationCap,
+  IdCard,
+  Lamp,
   Layers,
-  MessageSquareText,
-  PlaySquare,
+  NotebookPen,
+  Play,
+  Rocket,
+  Sparkles,
+  Sunrise,
   Target,
+  Timer,
   Trophy,
-  Upload,
+  Video,
   Zap,
+  type LucideIcon,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { buildPersonalizedRecommendations } from '../utils/gamification';
-import { resolveSubmissionStatus } from '../utils/evaluationEngine';
-import { CrystalAsset, triggerWaterRipple } from './CrystalVisuals';
-import heroLiquidGlass from '../assets/images/hero_liquid_glass_study_1798623657569.jpg';
-import iconYoutube3d from '../assets/images/icon_3d_youtube_learning_1798623656608.jpg';
-import iconPdf3d from '../assets/images/icon_3d_pdf_crystal_1798623656916.jpg';
-import iconTutor3d from '../assets/images/icon_3d_ai_tutor_1798623657776.jpg';
-import iconMindmap3d from '../assets/images/icon_3d_mindmap_flow_1798623658336.jpg';
-import iconQuiz3d from '../assets/images/icon_3d_quiz_flashcards_1798623657719.jpg';
+import { roleLabel } from '../utils/userRole';
+import { getSubjectById } from '../data/subjects';
+import type { ActivityEntry, AppView } from '../types';
+import youtubeIconImg from '../assets/images/icon_3d_youtube_learning_1798623656608.jpg';
+import tutorIconImg from '../assets/images/icon_3d_ai_tutor_1798623657776.jpg';
+import quizIconImg from '../assets/images/icon_3d_quiz_flashcards_1798623657719.jpg';
+import mindmapIconImg from '../assets/images/icon_3d_mindmap_flow_1798623658336.jpg';
+
+/* ------------------------------------------------------------------ */
+/* Local helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+function relativeTime(iso: string): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return '';
+  const diffMs = Date.now() - then;
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatDueDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString(undefined, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function daysUntil(iso: string): number {
+  const target = new Date(iso);
+  if (Number.isNaN(target.getTime())) return Number.NaN;
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const startOfTarget = new Date(target);
+  startOfTarget.setHours(0, 0, 0, 0);
+  return Math.round((startOfTarget.getTime() - startOfToday.getTime()) / 86400000);
+}
+
+function dueLabel(iso: string): string {
+  const days = daysUntil(iso);
+  if (Number.isNaN(days)) return '';
+  if (days < 0) return `${Math.abs(days)}d overdue`;
+  if (days === 0) return 'Due today';
+  if (days === 1) return 'Due tomorrow';
+  return `In ${days} days`;
+}
+
+const ACTIVITY_LABELS: Record<ActivityEntry['kind'], string> = {
+  quiz: 'Quiz',
+  document: 'Document',
+  summary: 'Summary',
+  chat: 'Chat',
+  flashcard: 'Flashcards',
+  daily: 'Daily challenge',
+  level_up: 'Level up',
+  badge: 'Badge',
+  youtube: 'YouTube',
+  note: 'Note',
+  assignment: 'Assignment',
+  tutor: 'AI Tutor',
+};
+
+interface QuickAction {
+  label: string;
+  description: string;
+  view: AppView;
+  image?: string;
+  imageAlt?: string;
+  icon: LucideIcon;
+  /** Vivid tile palette + hue grade so photos never look grey/washed. */
+  c1: string;
+  c2: string;
+  hue: number;
+}
+
+const QUICK_ACTIONS: QuickAction[] = [
+  {
+    label: 'Documents',
+    description: 'Summaries & PDF Q&A',
+    view: 'documents',
+    icon: FileText,
+    c1: '#a78bfa', c2: '#6d28d9', hue: 68,
+  },
+  {
+    label: 'YouTube',
+    description: 'Notes from lectures',
+    view: 'youtube',
+    image: youtubeIconImg,
+    imageAlt: '3D YouTube learning icon',
+    icon: Play,
+    c1: '#fb7185', c2: '#be123c', hue: 148,
+  },
+  {
+    label: 'AI Tutor',
+    description: 'Step-by-step help',
+    view: 'tutor',
+    image: tutorIconImg,
+    imageAlt: '3D AI tutor icon',
+    icon: Bot,
+    c1: '#2dd4bf', c2: '#0f766e', hue: -12,
+  },
+  {
+    label: 'Quizzes',
+    description: 'Test & earn XP',
+    view: 'quizzes',
+    image: quizIconImg,
+    imageAlt: '3D quiz and flashcards icon',
+    icon: Target,
+    c1: '#fbbf24', c2: '#b45309', hue: -158,
+  },
+  {
+    label: 'Flashcards',
+    description: 'Spaced repetition',
+    view: 'flashcards',
+    image: mindmapIconImg,
+    imageAlt: '3D mind map flow icon',
+    icon: Layers,
+    c1: '#f472b6', c2: '#a21caf', hue: 108,
+  },
+  {
+    label: 'Planner',
+    description: 'Goals, exams & schedule',
+    view: 'planner',
+    icon: CalendarDays,
+    c1: '#818cf8', c2: '#4338ca', hue: 42,
+  },
+];
+
+/* v9: feature widgets moved to their own "More Tools" sections; the
+   dashboard keeps only these small entry cards linking to them. */
+interface MoreTool {
+  label: string;
+  description: string;
+  view: AppView;
+  icon: LucideIcon;
+  c1: string;
+  c2: string;
+}
+
+const MORE_TOOLS: MoreTool[] = [
+  {
+    label: 'Photo Doubt Solver',
+    description: 'Snap a question, get steps',
+    view: 'photo-doubt',
+    icon: Camera,
+    c1: '#22d3ee', c2: '#0e7490',
+  },
+  {
+    label: 'Spin & Learn',
+    description: 'Daily wheel & rewards',
+    view: 'spin-learn',
+    icon: FerrisWheel,
+    c1: '#f472b6', c2: '#be185d',
+  },
+  {
+    label: 'Focus Timer',
+    description: 'Pomodoro study sprints',
+    view: 'focus-timer',
+    icon: Timer,
+    c1: '#2dd4bf', c2: '#0f766e',
+  },
+  {
+    label: 'Exam Countdown',
+    description: 'Days left & revision plan',
+    view: 'exam-countdown',
+    icon: CalendarClock,
+    c1: '#fb923c', c2: '#dc2626',
+  },
+  {
+    label: 'Progress Card',
+    description: 'Share level, XP & streak',
+    view: 'progress-card',
+    icon: IdCard,
+    c1: '#60a5fa', c2: '#db2777',
+  },
+  {
+    label: 'Study Timetable',
+    description: 'AI plan until your exam',
+    view: 'timetable',
+    icon: CalendarRange,
+    c1: '#818cf8', c2: '#0891b2',
+  },
+];
+
+interface DeadlineItem {
+  id: string;
+  title: string;
+  subject: string;
+  dateIso: string;
+  kind: 'assignment' | 'exam';
+}
+
+interface DayXp {
+  key: string;
+  label: string;
+  xp: number;
+  isToday: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* DashboardView                                                       */
+/* ------------------------------------------------------------------ */
 
 export const DashboardView: React.FC = () => {
   const {
-    user,
     profile,
+    user,
+    role,
     stats,
+    documents,
     attempts,
     activities,
-    documents,
-    youtubeItems,
     assignments,
-    submissions,
-    evaluations,
+    enrollments,
+    youtubeItems,
     notes,
+    flashcardSets,
+    planner,
     setView,
-    launchQuizPreset,
+    setActiveDocId,
+    openAuthModal,
+    displayName: effectiveName,
+    dailyGoalMinutes: effectiveGoal,
   } = useApp();
 
-  const uid = user?.uid || 'guest';
-  const recs = useMemo(() => buildPersonalizedRecommendations(attempts), [attempts]);
+  const displayName = effectiveName || 'Learner';
+  const todayLabel = new Date().toLocaleDateString(undefined, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  const dailyGoalMinutes = effectiveGoal;
 
-  const dailyGoalMinutes = profile?.dailyGoalMinutes ?? 45;
-  const todayKey = new Date().toISOString().slice(0, 10);
+  /* Today's quiz minutes — the only per-day study time we actually log. */
   const todayQuizMinutes = useMemo(() => {
-    return attempts
-      .filter((a) => a.createdAt.slice(0, 10) === todayKey)
-      .reduce((sum, a) => sum + Math.max(1, Math.round(a.durationSeconds / 60)), 0);
-  }, [attempts, todayKey]);
-  const goalPct = Math.min(100, Math.round((todayQuizMinutes / Math.max(1, dailyGoalMinutes)) * 100));
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const seconds = attempts
+      .filter((attempt) => new Date(attempt.createdAt).getTime() >= startOfToday.getTime())
+      .reduce((sum, attempt) => sum + attempt.durationSeconds, 0);
+    return Math.round(seconds / 60);
+  }, [attempts]);
+  const dailyGoalPercent =
+    dailyGoalMinutes > 0
+      ? Math.min(100, Math.round((todayQuizMinutes / dailyGoalMinutes) * 100))
+      : 0;
 
-  const assignmentsCompleted = useMemo(() => {
-    return submissions.filter((s) => s.studentId === uid && s.status !== 'in_progress').length;
-  }, [submissions, uid]);
-
-  const upcomingDeadlines = useMemo(() => {
-    return assignments
-      .filter((a) => a.status === 'published')
-      .map((a) => {
-        const sub = submissions.find((s) => s.assignmentId === a.id && s.studentId === uid) ?? null;
-        const hasEval = evaluations.some(
-          (e) => e.assignmentId === a.id && e.studentId === uid && e.status === 'approved_released'
-        );
-        return { assignment: a, status: resolveSubmissionStatus(a, sub, hasEval) };
-      })
-      .filter((x) => x.status === 'available' || x.status === 'in_progress' || x.status === 'upcoming')
-      .sort((a, b) => a.assignment.dueDate.localeCompare(b.assignment.dueDate))
-      .slice(0, 4);
-  }, [assignments, submissions, evaluations, uid]);
-
-  const weeklyData = useMemo(() => {
-    const days: Array<{ label: string; key: string; xp: number }> = [];
-    const now = new Date();
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+  /* Last-7-days XP bars, summed from the real activity log. */
+  const weekBars = useMemo<DayXp[]>(() => {
+    const days: DayXp[] = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const day = new Date();
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - offset);
+      const nextDay = new Date(day);
+      nextDay.setDate(nextDay.getDate() + 1);
+      const xp = activities
+        .filter((activity) => {
+          const at = new Date(activity.createdAt).getTime();
+          return at >= day.getTime() && at < nextDay.getTime();
+        })
+        .reduce((sum, activity) => sum + Math.max(0, activity.xpDelta), 0);
       days.push({
-        label: d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }),
-        key: d.toISOString().slice(0, 10),
-        xp: 0,
+        key: day.toISOString(),
+        label: day.toLocaleDateString(undefined, { weekday: 'narrow' }),
+        xp,
+        isToday: offset === 0,
       });
     }
-    for (const a of attempts) {
-      const slot = days.find((d) => d.key === a.createdAt.slice(0, 10));
-      if (slot) slot.xp += a.xpEarned;
-    }
     return days;
-  }, [attempts]);
+  }, [activities]);
+  const maxDayXp = Math.max(1, ...weekBars.map((day) => day.xp));
+  const weekActivityXp = weekBars.reduce((sum, day) => sum + day.xp, 0);
 
-  const quickActions = [
-    { label: 'Upload PDF', desc: 'Summarize & chat', icon: Upload, asset: iconPdf3d, onClick: () => setView('documents') },
-    { label: 'YouTube Learning', desc: 'Transcript, Q&A & map', icon: PlaySquare, asset: iconYoutube3d, onClick: () => setView('youtube') },
-    { label: 'Ask AI Tutor', desc: 'Guided explanations', icon: MessageSquareText, asset: iconTutor3d, onClick: () => setView('tutor') },
-    { label: 'Start Quiz', desc: 'Adaptive practice', icon: Zap, asset: iconQuiz3d, onClick: () => setView('quizzes') },
-    { label: 'Open Flashcards', desc: 'Spaced repetition', icon: Layers, asset: iconMindmap3d, onClick: () => setView('flashcards') },
-    { label: 'View Assignments', desc: 'Due tasks & marks', icon: ClipboardCheck, asset: undefined, onClick: () => setView('assignments') },
+  /* Upcoming deadlines: future assignments + planner exams, soonest first. */
+  const now = Date.now();
+  const openAssignments = assignments.filter(
+    (assignment) =>
+      assignment.status !== 'closed' && new Date(assignment.dueDate).getTime() >= now
+  );
+  const overdueCount = assignments.filter(
+    (assignment) =>
+      assignment.status === 'published' && new Date(assignment.dueDate).getTime() < now
+  ).length;
+  const deadlines = useMemo<DeadlineItem[]>(() => {
+    const assignmentItems: DeadlineItem[] = assignments
+      .filter(
+        (assignment) =>
+          assignment.status !== 'closed' &&
+          new Date(assignment.dueDate).getTime() >= Date.now()
+      )
+      .map((assignment) => ({
+        id: `assignment-${assignment.id}`,
+        title: assignment.title,
+        subject: assignment.subject,
+        dateIso: assignment.dueDate,
+        kind: 'assignment' as const,
+      }));
+    const examItems: DeadlineItem[] = planner.exams
+      .filter((exam) => daysUntil(exam.examDate) >= 0)
+      .map((exam) => ({
+        id: `exam-${exam.id}`,
+        title: exam.title,
+        subject: exam.subject,
+        dateIso: exam.examDate,
+        kind: 'exam' as const,
+      }));
+    return [...assignmentItems, ...examItems]
+      .sort((a, b) => new Date(a.dateIso).getTime() - new Date(b.dateIso).getTime())
+      .slice(0, 6);
+  }, [assignments, planner.exams]);
+
+  const recentActivities = [...activities]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 8);
+  const recentDocuments = [...documents]
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, 3);
+  const recentEnrollments = [...enrollments]
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, 3);
+  const hasContinueLearning = recentDocuments.length > 0 || recentEnrollments.length > 0;
+
+  const studyHours = stats.totalStudyMinutes / 60;
+  const statCards: Array<{
+    label: string;
+    value: string;
+    hint: string;
+    icon: LucideIcon;
+    view: AppView;
+  }> = [
+    {
+      label: 'Study time',
+      value:
+        stats.totalStudyMinutes >= 60
+          ? `${studyHours.toFixed(1)} hrs`
+          : `${stats.totalStudyMinutes} min`,
+      hint: `${stats.totalStudyMinutes.toLocaleString()} minutes logged in total`,
+      icon: Clock,
+      view: 'analytics',
+    },
+    {
+      label: 'Documents',
+      value: documents.length.toLocaleString(),
+      hint: documents.length > 0 ? 'In your PDF library' : 'Upload your first PDF',
+      icon: FileText,
+      view: 'documents',
+    },
+    {
+      label: 'Videos studied',
+      value: youtubeItems.length.toLocaleString(),
+      hint: youtubeItems.length > 0 ? 'In your YouTube library' : 'Learn from a lecture video',
+      icon: Video,
+      view: 'youtube',
+    },
+    {
+      label: 'Notes',
+      value: notes.length.toLocaleString(),
+      hint: notes.length > 0 ? 'Saved in your notebook' : 'Capture your first note',
+      icon: NotebookPen,
+      view: 'notes',
+    },
+    {
+      label: 'Quizzes done',
+      value: stats.quizzesCompleted.toLocaleString(),
+      hint: `${stats.perfectScores.toLocaleString()} perfect score${stats.perfectScores === 1 ? '' : 's'}`,
+      icon: Target,
+      view: 'quizzes',
+    },
+    {
+      label: 'Accuracy',
+      value: stats.questionsAttempted > 0 ? `${stats.accuracy}%` : '—',
+      hint:
+        stats.questionsAttempted > 0
+          ? `${stats.correctAnswers.toLocaleString()} of ${stats.questionsAttempted.toLocaleString()} correct`
+          : 'No questions answered yet',
+      icon: BarChart3,
+      view: 'analytics',
+    },
+    {
+      label: 'Open assignments',
+      value: openAssignments.length.toLocaleString(),
+      hint:
+        overdueCount > 0
+          ? `${overdueCount} overdue — check them soon`
+          : openAssignments.length > 0
+            ? 'Upcoming and not yet due'
+            : 'Nothing due right now',
+      icon: ClipboardList,
+      view: 'assignments',
+    },
+    {
+      label: 'Flashcards',
+      value: flashcardSets.length.toLocaleString(),
+      hint: `${stats.cardsLearned.toLocaleString()} card${stats.cardsLearned === 1 ? '' : 's'} learned across sets`,
+      icon: Layers,
+      view: 'flashcards',
+    },
   ];
 
-  const studyHours = (stats.totalStudyMinutes / 60).toFixed(1);
+  const openDocument = (docId: string): void => {
+    setActiveDocId(docId);
+    setView('documents');
+  };
 
   return (
-    <div className="space-y-7">
-      {/* 3D Liquid Glass Hero Banner */}
-      <section className="relative overflow-hidden rounded-3xl border border-white/95 dark:border-[#75CFF0]/30 shadow-[0_20px_48px_-16px_rgba(18,59,86,0.2)] dark:shadow-[0_20px_48px_-16px_rgba(3,12,22,0.62)] min-h-[210px] flex items-center">
-        <img
-          src={heroLiquidGlass}
-          alt="Crystal liquid glass open study book with aqua droplets"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover object-right opacity-95 dark:opacity-55"
-        />
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-r from-[#F8FCFF]/95 via-[#F8FCFF]/85 to-[#DFF5FF]/20 dark:from-[#082032]/95 dark:via-[#0D2F47]/88 dark:to-[#123B56]/45"
-        />
-        <div className="relative z-10 w-full p-6 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-5">
-          <div className="max-w-xl">
-            <p className="text-xs font-bold text-[#0D78AD] dark:text-[#75CFF0] uppercase tracking-wider">
-              Welcome back{profile?.displayName ? `, ${profile.displayName}` : ''}
+    <div className="dash-root page-enter-3d mx-auto w-full max-w-7xl space-y-4 sm:space-y-6 lg:space-y-8">
+      {/* -------------------------------------------------------- Header */}
+      <header
+        className="section-banner relative overflow-hidden rounded-3xl p-4 sm:p-6"
+        style={{
+          backgroundImage:
+            'radial-gradient(26rem 15rem at 92% -30%, rgba(245,158,11,0.55), transparent 60%), radial-gradient(22rem 14rem at -6% 120%, rgba(219,39,119,0.35), transparent 60%), linear-gradient(105deg, #2563eb, #7c3aed 58%, #d97706 130%)',
+        }}
+      >
+        <SectionScene view="dashboard" />
+        {/* Compact animated 3D study art — decorative float only, no tilt. */}
+        <span aria-hidden="true" className="pointer-events-none absolute -right-10 -top-14 h-44 w-44 rounded-full bg-[radial-gradient(circle_at_32%_28%,rgba(255,255,255,0.85),rgba(245,158,11,0.55)_55%,transparent_72%)] opacity-80" />
+        <span aria-hidden="true" className="pointer-events-none absolute -bottom-16 left-1/3 h-40 w-40 rounded-full border-[12px] border-white/15" />
+        <div className="relative flex items-center gap-3 sm:gap-5">
+          <div className="min-w-0 flex-1">
+            <p className="type-eyebrow flex items-center gap-1.5 text-white/85">
+              <Sunrise className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{todayLabel}</span>
             </p>
-            <h1 className="mt-1.5 font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-[#123B56] dark:text-white leading-tight">
-              Your Liquid Glass Study Hub
+            <h1 className="type-h1 font-display mt-1 font-extrabold text-white">
+              Welcome back, {displayName}
             </h1>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-200 max-w-lg">
-              Stream instant summaries, learn verbatim from YouTube lectures, build interactive mind maps &amp; flowcharts, and track real mastery.
+            <p className="mt-1.5 type-body text-white/90">
+              {stats.streak > 0
+                ? `You're on a ${stats.streak}-day streak — one session today keeps it going.`
+                : 'Start a session today to begin your streak.'}
             </p>
-            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 sm:mt-3.5 sm:gap-2">
+              <span
+                aria-label={`Workspace role: ${roleLabel(role)}`}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1.5 text-xs font-extrabold text-white ring-1 ring-white/35 backdrop-blur"
+              >
+                <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
+                {roleLabel(role)}
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1.5 text-xs font-extrabold text-white ring-1 ring-white/35 backdrop-blur">
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                {stats.streak}-day streak
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1.5 text-xs font-extrabold text-white ring-1 ring-white/35 backdrop-blur">
+                <Target className="h-3.5 w-3.5" aria-hidden="true" />
+                Goal {todayQuizMinutes}/{dailyGoalMinutes} min
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1.5 text-xs font-extrabold text-white ring-1 ring-white/35 backdrop-blur">
+                <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
+                Level {stats.level} · {stats.totalXp.toLocaleString()} XP
+              </span>
               <button
                 type="button"
-                onClick={(e) => {
-                  triggerWaterRipple(e);
-                  setView('youtube');
-                }}
-                className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white cursor-pointer"
+                onClick={() => setView('daily')}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-extrabold text-[color:var(--accent-ink)] shadow-lg transition focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
               >
-                <PlaySquare className="w-4 h-4" aria-hidden="true" />
-                Open YouTube Studio
+                <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                Daily Challenge
               </button>
-              <button
-                type="button"
-                onClick={() => setView('analytics')}
-                className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-white/95 dark:border-[#75CFF0]/35 bg-white/80 dark:bg-[#123B56]/75 px-4 text-xs font-semibold text-[#123B56] dark:text-white backdrop-blur-md hover:bg-[#DFF5FF] dark:hover:bg-[#184B6E] transition-colors cursor-pointer"
-              >
-                Full Analytics
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              {!user && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAuthModal('Sign in to sync your documents, XP and progress across devices.')
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#0B1020]/35 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/35 backdrop-blur transition focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  Guest mode — sign in to sync
+                </button>
+              )}
             </div>
           </div>
+          {/* Floating study-desk cluster: book, grad-cap, rocket, lamp, quiz/flashcard tiles */}
+          <div aria-hidden="true" className="dash-hero-art relative h-24 w-[4.75rem] shrink-0 sm:h-36 sm:w-56">
+            <span
+              className="dash-art-tile"
+              style={{
+                left: '30%', top: '16%', width: 74, height: 74,
+                ['--art-rot' as string]: '-8deg',
+                backgroundImage: 'radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, #2563eb, #7c3aed)',
+              }}
+            >
+              <BookOpen className="h-9 w-9" aria-hidden="true" />
+            </span>
+            <span
+              className="dash-art-tile"
+              style={{
+                left: '0%', top: '0%', width: 48, height: 48, animationDelay: '-1.8s',
+                ['--art-rot' as string]: '9deg',
+                backgroundImage: 'radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, #f59e0b, #ea580c)',
+              }}
+            >
+              <GraduationCap className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <span
+              className="dash-art-tile"
+              style={{
+                right: '0%', top: '4%', width: 46, height: 46, animationDelay: '-3.4s',
+                ['--art-rot' as string]: '11deg',
+                backgroundImage: 'radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, #db2777, #7c3aed)',
+              }}
+            >
+              <Rocket className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <span
+              className="dash-art-tile dash-art-tile-wide"
+              style={{
+                left: '2%', bottom: '2%', width: 44, height: 44, animationDelay: '-2.6s',
+                ['--art-rot' as string]: '-10deg',
+                backgroundImage: 'radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, #0d9488, #0891b2)',
+              }}
+            >
+              <Lamp className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <span
+              className="dash-art-tile"
+              style={{
+                right: '4%', bottom: '0%', width: 44, height: 44, animationDelay: '-4.6s',
+                ['--art-rot' as string]: '8deg',
+                backgroundImage: 'radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, #c026d3, #db2777)',
+              }}
+            >
+              <Layers className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <span
+              className="dash-art-tile dash-art-tile-wide"
+              style={{
+                left: '44%', bottom: '-2%', width: 38, height: 38, animationDelay: '-0.9s',
+                ['--art-rot' as string]: '-6deg',
+                backgroundImage: 'radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, #d97706, #f59e0b)',
+              }}
+            >
+              <Target className="h-5 w-5" aria-hidden="true" />
+            </span>
+          </div>
         </div>
-      </section>
+      </header>
 
-      {/* Level + Daily Goal Banner */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-        <div className="lg:col-span-7 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl badge-3d-unlocked flex items-center justify-center text-[#1875AD] dark:text-[#87CEEB]">
-                <Trophy className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div>
-                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                  Level {stats.level} — {stats.levelTitle}
-                </h2>
-                <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {stats.totalXp.toLocaleString()} XP total
-                  {stats.xpToNext > 0 ? ` · ${stats.xpToNext.toLocaleString()} XP to next level` : ' · Max level reached'}
-                </p>
-              </div>
+      {/* ------------------------------------------- Level / streak / goal */}
+      <section
+        aria-label="Level, streak and daily goal"
+        className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 lg:gap-5"
+      >
+        <article className="liquid-glass card-3d relative col-span-2 overflow-hidden rounded-3xl border border-white/40 p-4 shadow-lg dark:border-white/10 sm:rounded-[1.75rem] sm:p-6 lg:col-span-1">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-16 -top-16 h-44 w-44 rounded-full bg-[color:var(--accent-soft)] blur-3xl dark:bg-[color:var(--accent-soft)]"
+          />
+          <div className="relative">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Your level
+              </p>
+              <span className="badge-3d-unlocked inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold text-white">
+                <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
+                Level {stats.level}
+              </span>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#DDF3FF]/70 dark:bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-900 dark:text-white tabular-nums">
-              <Flame className="w-3.5 h-3.5 text-[#E63946]" aria-hidden="true" />
-              {stats.streak} day streak
-            </span>
+            <p className="font-display mt-1.5 text-2xl font-extrabold text-slate-900 dark:text-white sm:mt-3 sm:text-3xl">
+              {stats.levelTitle}
+            </p>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              {stats.totalXp.toLocaleString()} XP total
+              {stats.xpToNext > 0
+                ? ` · ${stats.xpToNext.toLocaleString()} XP to Level ${stats.level + 1}`
+                : ' · highest level reached'}
+            </p>
+            <div
+              className="mt-3 h-3 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10 sm:mt-5 sm:h-3.5"
+              role="progressbar"
+              aria-valuenow={stats.levelProgress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={`Level progress: ${stats.levelProgress}%`}
+            >
+              <div
+                className="progress-theme h-full rounded-full transition-all duration-700"
+                style={{ width: `${Math.min(100, Math.max(0, stats.levelProgress))}%` }}
+              />
+            </div>
+            <p className="mt-2 text-right text-xs font-bold theme-accent-text">
+              {stats.levelProgress}% of this level
+            </p>
           </div>
-          <div className="h-2.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
-            <div className="h-full progress-sky rounded-full transition-all duration-500" style={{ width: `${stats.levelProgress}%` }} />
-          </div>
-        </div>
+        </article>
 
-        <div className="lg:col-span-5 lg:border-l lg:border-slate-200/80 lg:dark:border-slate-800 lg:pl-6 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
-              <Target className="w-3.5 h-3.5 text-[#1875AD] dark:text-[#87CEEB]" aria-hidden="true" />
-              Daily Study Goal
-            </span>
-            <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-              {todayQuizMinutes} / {dailyGoalMinutes} min ({goalPct}%)
+        <article className="landing-glass-card card-3d rounded-3xl border border-white/40 p-4 shadow-md dark:border-white/10 sm:rounded-[1.75rem] sm:p-6">
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Study streak
+              </p>
+              <p className="font-display mt-1.5 text-[1.7rem] font-extrabold leading-none text-slate-900 dark:text-white sm:mt-3 sm:text-4xl">
+                {stats.streak}
+                <span className="ml-1.5 text-sm font-bold text-slate-500 dark:text-slate-400 sm:ml-2 sm:text-lg">
+                  {stats.streak === 1 ? 'day' : 'days'}
+                </span>
+              </p>
+            </div>
+            <span className="glow-sky animate-float flex h-10 w-10 shrink-0 items-center justify-center rounded-xl icon-tile-3d text-white sm:h-14 sm:w-14 sm:rounded-2xl">
+              <Flame className="h-5 w-5 sm:h-7 sm:w-7" aria-hidden="true" />
             </span>
           </div>
-          <div className="h-2 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
-            <div className="h-full progress-sky rounded-full transition-all duration-500" style={{ width: `${goalPct}%` }} />
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Adjust your daily target anytime in Profile &amp; Settings.
+          <p className="mt-2 line-clamp-2 text-xs leading-snug text-slate-500 dark:text-slate-400 sm:mt-3 sm:line-clamp-none sm:text-sm sm:leading-relaxed">
+            {stats.streak > 0
+              ? 'Complete a quiz or the daily challenge today to extend it.'
+              : 'No streak yet — finish one quiz today and day one is yours.'}
           </p>
-        </div>
+          <button
+            type="button"
+            onClick={() => setView('achievements')}
+            className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold theme-accent-text hover:underline sm:mt-4 sm:text-sm"
+          >
+            <Trophy className="h-4 w-4" aria-hidden="true" />
+            {stats.unlockedBadges.length} badge{stats.unlockedBadges.length === 1 ? '' : 's'}{' '}
+            unlocked
+          </button>
+        </article>
+
+        <article className="landing-glass-card card-3d rounded-3xl border border-white/40 p-4 shadow-md dark:border-white/10 sm:rounded-[1.75rem] sm:p-6">
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Daily goal
+              </p>
+              <p className="font-display mt-1.5 text-[1.7rem] font-extrabold leading-none text-slate-900 dark:text-white sm:mt-3 sm:text-4xl">
+                {todayQuizMinutes}
+                <span className="ml-1 text-sm font-bold text-slate-500 dark:text-slate-400 sm:text-lg">
+                  / {dailyGoalMinutes} min
+                </span>
+              </p>
+            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl icon-tile-3d dark:bg-[color:var(--accent-soft)] sm:h-14 sm:w-14 sm:rounded-2xl">
+              <Target className="h-5 w-5 sm:h-7 sm:w-7" aria-hidden="true" />
+            </span>
+          </div>
+          <div
+            className="mt-2.5 h-2.5 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10 sm:mt-4 sm:h-3"
+            role="progressbar"
+            aria-valuenow={dailyGoalPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`Daily goal progress: ${dailyGoalPercent}%`}
+          >
+            <div
+              className="progress-theme h-full rounded-full transition-all duration-700"
+              style={{ width: `${dailyGoalPercent}%` }}
+            />
+          </div>
+          <p className="mt-2 line-clamp-2 text-xs leading-snug text-slate-500 dark:text-slate-400 sm:mt-3 sm:line-clamp-none sm:text-sm sm:leading-relaxed">
+            Quiz minutes logged today against your {dailyGoalMinutes}-minute goal. Total study
+            time so far: {stats.totalStudyMinutes.toLocaleString()} minutes.
+          </p>
+        </article>
       </section>
 
-      {/* 6 Quick Action Buttons */}
-      <section className="space-y-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          Quick Actions
+      {/* ---------------------------------------------- Continue learning */}
+      {hasContinueLearning && (
+        <section aria-label="Continue learning">
+          <h2 className="dash-h2 font-display mb-2.5 type-h2 font-extrabold text-slate-900 dark:text-white sm:mb-4">
+            Continue learning
+          </h2>
+          <div className="grid grid-cols-1 gap-2.5 sm:gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {recentDocuments.map((doc) => (
+              <button
+                key={doc.id}
+                type="button"
+                onClick={() => openDocument(doc.id)}
+                aria-label={`Continue studying ${doc.fileName}`}
+                className="landing-glass-card card-3d group cursor-pointer rounded-2xl border border-white/40 p-3.5 text-left shadow-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-white/10 sm:rounded-3xl sm:p-5"
+              >
+                <span className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl icon-tile-3d text-white sm:h-11 sm:w-11 sm:rounded-2xl">
+                    <FileText className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate font-bold text-slate-900 dark:text-white">
+                      {doc.fileName}
+                    </span>
+                    <span className="block text-xs text-slate-500 dark:text-slate-400">
+                      {doc.subject || 'Document'} · {doc.pageCount} page
+                      {doc.pageCount === 1 ? '' : 's'} · updated {relativeTime(doc.updatedAt)}
+                    </span>
+                  </span>
+                  <ArrowRight
+                    className="ml-auto h-5 w-5 shrink-0 theme-accent-text transition-transform group-hover:translate-x-1"
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
+            ))}
+            {recentEnrollments.map((enrollment) => {
+              const subject = getSubjectById(enrollment.subjectId);
+              const topicCount = subject?.topics.length ?? 0;
+              const percent =
+                topicCount > 0
+                  ? Math.min(
+                      100,
+                      Math.round((enrollment.completedTopics.length / topicCount) * 100)
+                    )
+                  : 0;
+              return (
+                <button
+                  key={enrollment.id}
+                  type="button"
+                  onClick={() => setView('subjects')}
+                  aria-label={`Continue ${subject?.name ?? enrollment.subjectId}`}
+                  className="landing-glass-card card-3d group cursor-pointer rounded-2xl border border-white/40 p-3.5 text-left shadow-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-white/10 sm:rounded-3xl sm:p-5"
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl icon-tile-3d text-white sm:h-11 sm:w-11 sm:rounded-2xl">
+                      <BookOpen className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-bold text-slate-900 dark:text-white">
+                        {subject?.name ?? enrollment.subjectId}
+                      </span>
+                      <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
+                        {enrollment.lastTopic
+                          ? `Last topic: ${enrollment.lastTopic}`
+                          : `${enrollment.completedTopics.length} topic${enrollment.completedTopics.length === 1 ? '' : 's'} completed`}
+                      </span>
+                    </span>
+                    <ArrowRight
+                      className="h-5 w-5 shrink-0 theme-accent-text transition-transform group-hover:translate-x-1"
+                      aria-hidden="true"
+                    />
+                  </span>
+                  {topicCount > 0 && (
+                    <span className="mt-2.5 block sm:mt-4">
+                      <span className="block h-2 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
+                        <span
+                          className="progress-theme block h-full rounded-full"
+                          style={{ width: `${percent}%` }}
+                        />
+                      </span>
+                      <span className="mt-1.5 block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {enrollment.completedTopics.length} of {topicCount} topics · {percent}%
+                      </span>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* ------------------------------------------------- Quick actions */}
+      <section aria-label="Quick actions">
+        <h2 className="dash-h2 font-display mb-2.5 type-h2 font-extrabold text-slate-900 dark:text-white sm:mb-4">
+          Jump back in
         </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {quickActions.map((qa) => {
-            const Icon = qa.icon;
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-4 md:grid-cols-3 xl:grid-cols-6">
+          {QUICK_ACTIONS.map((action) => {
+            const Icon = action.icon;
             return (
               <button
-                key={qa.label}
+                key={action.view}
                 type="button"
-                onClick={qa.onClick}
-                className="card-3d rounded-2xl border border-white/95 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-4 text-left hover:border-[#75CFF0] transition-colors flex flex-col gap-2.5 cursor-pointer"
+                onClick={() => setView(action.view)}
+                aria-label={`Go to ${action.label}`}
+                className="dash-jump landing-glass-card card-3d group cursor-pointer overflow-hidden rounded-2xl border border-white/40 text-left shadow-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-white/10 sm:rounded-3xl"
               >
-                {qa.asset ? (
-                  <CrystalAsset
-                    src={qa.asset}
-                    alt={`${qa.label} 3D crystal icon`}
-                    fallback={<Icon className="w-5 h-5" aria-hidden="true" />}
-                    className="w-11 h-11"
-                  />
+                {action.image ? (
+                  <span className="relative block h-[4.4rem] overflow-hidden sm:h-24">
+                    <img decoding="async"
+                      src={action.image}
+                      alt={action.imageAlt ?? ''}
+                      className="dash-jump-img h-full w-full object-cover transition duration-500 group-hover:scale-110"
+                      style={{ filter: `hue-rotate(${action.hue}deg) saturate(1.95) contrast(1.1) brightness(1.04)` }}
+                      loading="lazy"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-0"
+                      style={{ background: `linear-gradient(180deg, ${action.c1}14 30%, ${action.c2}59 100%), linear-gradient(120deg, ${action.c1}38, transparent 62%)` }}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-1.5 left-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-white shadow-lg ring-1 ring-white/60 sm:bottom-2 sm:left-2 sm:h-8 sm:w-8"
+                      style={{ backgroundImage: `radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, ${action.c1}, ${action.c2})` }}
+                    >
+                      <Icon className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                  </span>
                 ) : (
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#DFF5FF] to-[#75CFF0]/50 dark:from-[#123B56] dark:to-[#0D78AD]/60 border border-white/90 dark:border-[#75CFF0]/30 text-[#0D78AD] dark:text-[#75CFF0] flex items-center justify-center shadow-sm">
-                    <Icon className="w-5 h-5" aria-hidden="true" />
-                  </div>
+                  <span
+                    className="relative flex h-[4.4rem] items-center justify-center overflow-hidden sm:h-24"
+                    style={{ backgroundImage: `radial-gradient(16rem 9rem at 88% -30%, ${action.c1}cc, transparent 62%), linear-gradient(125deg, ${action.c1}, ${action.c2})` }}
+                  >
+                    <span aria-hidden="true" className="absolute -right-5 -top-7 h-20 w-20 rounded-full border-[9px] border-white/20" />
+                    <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/25 shadow-lg ring-1 ring-white/50 backdrop-blur-sm sm:h-14 sm:w-14">
+                      <Icon className="h-6 w-6 text-white sm:h-7 sm:w-7" aria-hidden="true" />
+                    </span>
+                  </span>
                 )}
-                <div>
-                  <p className="text-xs font-bold text-[#123B56] dark:text-white leading-tight">{qa.label}</p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-300 mt-0.5">{qa.desc}</p>
-                </div>
+                <span className="block p-3 sm:p-4">
+                  <span className="font-display block text-sm font-bold leading-tight text-slate-900 dark:text-white sm:text-base">
+                    {action.label}
+                  </span>
+                  <span className="mt-0.5 block text-[0.68rem] font-semibold leading-tight text-slate-500 dark:text-slate-400 sm:text-xs">
+                    {action.description}
+                  </span>
+                </span>
               </button>
             );
           })}
         </div>
       </section>
 
-      {/* Real KPI Grid */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-        {[
-          { label: 'Study Hours', value: `${studyHours}h` },
-          { label: 'Documents Processed', value: documents.length },
-          { label: 'Videos Studied', value: youtubeItems.length },
-          { label: 'Saved Notes', value: notes.length },
-          { label: 'Quizzes Taken', value: stats.quizzesCompleted },
-          { label: 'Avg Accuracy', value: `${stats.accuracy}%` },
-          { label: 'Assignments Done', value: assignmentsCompleted },
-          { label: 'Flashcards Learned', value: stats.cardsLearned },
-        ].map((kpi) => (
-          <div
-            key={kpi.label}
-            className="card-3d rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4"
-          >
-            <p className="text-xs text-slate-500 dark:text-slate-400">{kpi.label}</p>
-            <p className="mt-1 font-mono tabular-nums text-2xl font-bold text-slate-900 dark:text-white">
-              {kpi.value}
-            </p>
-          </div>
-        ))}
+      {/* ----------------------------------------------------- Stat grid */}
+      <section aria-label="Your numbers">
+        <h2 className="dash-h2 font-display mb-2.5 type-h2 font-extrabold text-slate-900 dark:text-white sm:mb-4">
+          Your numbers
+        </h2>
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4">
+          {statCards.map((card) => {
+            const Icon = card.icon;
+            return (
+              <button
+                key={card.label}
+                type="button"
+                onClick={() => setView(card.view)}
+                aria-label={`${card.label}: ${card.value}. Open related view`}
+                className="landing-glass-card card-3d cursor-pointer rounded-2xl border border-white/40 p-3.5 text-left shadow-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-white/10 sm:rounded-3xl sm:p-5"
+              >
+                <span className="flex items-center justify-between">
+                  <span className="text-[0.62rem] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 sm:text-xs">
+                    {card.label}
+                  </span>
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg icon-tile-3d dark:bg-[color:var(--accent-soft)] sm:h-9 sm:w-9 sm:rounded-xl">
+                    <Icon className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+                  </span>
+                </span>
+                <span className="font-display mt-1.5 block text-xl font-extrabold leading-none text-slate-900 dark:text-white sm:mt-3 sm:text-3xl">
+                  {card.value}
+                </span>
+                <span className="mt-1 block text-[0.68rem] font-semibold leading-snug text-slate-500 dark:text-slate-400 sm:text-sm">
+                  {card.hint}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </section>
 
-      {/* Weekly Activity + Deadlines */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Weekly XP Activity
-            </h2>
-            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {stats.weeklyXp.toLocaleString()} XP this week
-            </span>
-          </div>
-          {attempts.length === 0 ? (
-            <div className="h-52 flex flex-col items-center justify-center text-center px-4">
-              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                No quiz activity recorded yet
+      {/* --------------------------------------- Weekly XP + deadlines */}
+      <section className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-2">
+        <article
+          aria-label="Weekly XP"
+          className="landing-glass-card rounded-3xl border border-white/40 p-4 shadow-md dark:border-white/10 sm:rounded-[1.75rem] sm:p-6"
+        >
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-extrabold text-slate-900 dark:text-white sm:text-xl">
+                Weekly XP
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                XP from your activity log over the last 7 days.
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                Complete your first quiz to see real weekly XP trends here. We never show placeholder statistics.
-              </p>
-              <button
-                type="button"
-                onClick={() => setView('quizzes')}
-                className="mt-4 min-h-[38px] rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                Start First Quiz
-              </button>
             </div>
-          ) : (
-            <div className="h-52">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={weeklyData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#89ABC6" opacity={0.28} />
-                  <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#4F6E8B' }} />
-                  <YAxis tick={{ fontSize: 12, fill: '#4F6E8B' }} />
-                  <Tooltip
-                    contentStyle={{
-                      borderRadius: '12px',
-                      border: '1px solid #B8E3F5',
-                      background: 'rgba(255,255,255,0.94)',
+            <p className="text-right">
+              <span className="font-display block text-2xl font-extrabold theme-accent-text sm:text-3xl">
+                {stats.weeklyXp.toLocaleString()}
+              </span>
+              <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                XP this week
+              </span>
+            </p>
+          </div>
+          <div className="mt-4 flex h-28 items-end gap-1.5 sm:mt-6 sm:h-36 sm:gap-3" role="img"
+            aria-label={`Daily XP for the last 7 days: ${weekBars.map((day) => `${day.xp} XP`).join(', ')}`}
+          >
+            {weekBars.map((day) => (
+              <div key={day.key} className="flex flex-1 flex-col items-center gap-2">
+                <span
+                  className={`text-xs font-extrabold ${
+                    day.xp > 0
+                      ? 'theme-accent-text'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                >
+                  {day.xp > 0 ? day.xp : ''}
+                </span>
+                <div className="flex h-[4.25rem] w-full items-end rounded-lg bg-slate-200/60 dark:bg-white/5 sm:h-24 sm:rounded-xl">
+                  <div
+                    className={`w-full rounded-xl transition-all duration-700 ${
+                      day.isToday
+                        ? 'icon-tile-3d'
+                        : 'icon-tile-3d'
+                    }`}
+                    style={{
+                      height: day.xp > 0 ? `${Math.max(8, (day.xp / maxDayXp) * 100)}%` : '4%',
+                      opacity: day.xp > 0 ? 1 : 0.35,
                     }}
                   />
-                  <Bar dataKey="xp" name="XP" fill="#1875AD" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </section>
+                </div>
+                <span
+                  className={`text-xs font-bold ${
+                    day.isToday
+                      ? 'theme-accent-text'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {day.isToday ? 'Today' : day.label}
+                </span>
+              </div>
+            ))}
+          </div>
+          <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+            {weekActivityXp > 0
+              ? `${weekActivityXp.toLocaleString()} XP logged across the last 7 days — nice momentum.`
+              : 'No XP logged in the last 7 days yet. A single quiz will raise the first bar.'}
+          </p>
+        </article>
 
-        <section className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
-              <CalendarClock className="w-4 h-4 text-[#E63946]" aria-hidden="true" />
-              Upcoming Deadlines
-            </h2>
+        <article
+          aria-label="Upcoming deadlines"
+          className="landing-glass-card rounded-3xl border border-white/40 p-4 shadow-md dark:border-white/10 sm:rounded-[1.75rem] sm:p-6"
+        >
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-extrabold text-slate-900 dark:text-white sm:text-xl">
+                Upcoming deadlines
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Assignments and planner exams, soonest first.
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => setView('assignments')}
-              className="text-xs font-semibold text-[#1875AD] dark:text-[#87CEEB] hover:underline"
+              onClick={() => setView('planner')}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-bold theme-accent-text hover:underline"
             >
-              View all
+              Open planner
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
-          {upcomingDeadlines.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-6">
-              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                No pending assignment deadlines
-              </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Join a class using your teacher&apos;s join code in Assignments to track deadlines here.
-              </p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-              {upcomingDeadlines.map(({ assignment, status }) => (
-                <li key={assignment.id} className="py-3 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                      {assignment.title}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {assignment.subject} · Due {new Date(assignment.dueDate).toLocaleDateString()}
-                    </p>
-                  </div>
-                  <span className="shrink-0 rounded-lg bg-[#DDF3FF] dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold capitalize text-[#1875AD] dark:text-[#87CEEB]">
-                    {status.replace('_', ' ')}
+
+          {deadlines.length > 0 ? (
+            <ul className="mt-3.5 space-y-2 sm:mt-5 sm:space-y-3">
+              {deadlines.map((deadline) => (
+                <li
+                  key={deadline.id}
+                  className="flex items-center gap-3 rounded-2xl border border-slate-200/70 bg-white/60 px-3 py-2.5 dark:border-white/10 dark:bg-[#0B1020]/40 sm:gap-4 sm:px-4 sm:py-3"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl icon-tile-3d dark:bg-[color:var(--accent-soft)]">
+                    {deadline.kind === 'exam' ? (
+                      <GraduationCap className="h-5 w-5" aria-hidden="true" />
+                    ) : (
+                      <ClipboardList className="h-5 w-5" aria-hidden="true" />
+                    )}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-semibold text-slate-900 dark:text-white">
+                      {deadline.title}
+                    </span>
+                    <span className="block text-xs text-slate-500 dark:text-slate-400">
+                      {deadline.kind === 'exam' ? 'Exam' : 'Assignment'} · {deadline.subject} ·{' '}
+                      {formatDueDate(deadline.dateIso)}
+                    </span>
+                  </span>
+                  <span
+                    className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold ${
+                      daysUntil(deadline.dateIso) <= 1
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                        : 'bg-[color:var(--accent-soft)] theme-accent-text dark:bg-[color:var(--accent-soft)]'
+                    }`}
+                  >
+                    {dueLabel(deadline.dateIso)}
                   </span>
                 </li>
               ))}
             </ul>
-          )}
-        </section>
-      </div>
-
-      {/* Strong/Weak Subjects + Recent Materials/Activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Focus Areas &amp; Recommendations
-          </h2>
-          {recs.allTopics.length === 0 ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Take a few subject quizzes to automatically identify your strongest and weakest topics.
-            </p>
           ) : (
-            <div className="space-y-3">
-              {recs.allTopics.slice(0, 5).map((t) => (
-                <div
-                  key={`${t.subjectId}-${t.topic}`}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3.5 py-2.5"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                      {t.topic} <span className="font-normal text-slate-500">· {t.subjectName}</span>
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">{t.reason}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      launchQuizPreset({
-                        subjectId: t.subjectId,
-                        topic: t.topic,
-                        difficulty: t.recommendedDifficulty,
-                      })
-                    }
-                    className={`shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-lg ${
-                      t.status === 'weak'
-                        ? 'bg-[#E63946]/12 text-[#E63946]'
-                        : t.status === 'strong'
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
-                        : 'bg-[#DDF3FF] text-[#1875AD] dark:bg-slate-800 dark:text-[#87CEEB]'
-                    }`}
-                  >
-                    {t.accuracy}% · Practice
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Recent Activity &amp; Materials
-            </h2>
-            <button
-              type="button"
-              onClick={() => setView('documents')}
-              className="text-xs font-semibold text-[#1875AD] dark:text-[#87CEEB] hover:underline"
-            >
-              Documents ({documents.length})
-            </button>
-          </div>
-          {activities.length === 0 && documents.length === 0 ? (
-            <div className="text-center py-6 space-y-2">
-              <FileText className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" aria-hidden="true" />
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Upload a PDF, study a YouTube lecture, or start a quiz to populate your live activity feed.
+            <div className="mt-5 rounded-3xl border border-dashed border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white/50 px-6 py-8 text-center dark:bg-[#0B1020]/40">
+              <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl icon-tile-3d text-white">
+                <CalendarClock className="h-6 w-6" aria-hidden="true" />
+              </span>
+              <h3 className="font-display mt-3 font-bold text-slate-900 dark:text-white">
+                No upcoming deadlines
+              </h3>
+              <p className="mx-auto mt-1 max-w-sm text-sm text-slate-500 dark:text-slate-400">
+                {overdueCount > 0
+                  ? `You have ${overdueCount} overdue assignment${overdueCount === 1 ? '' : 's'} to check. Add exams to your planner to see countdowns here.`
+                  : 'Add an exam countdown in your planner, or join a class to receive assignments.'}
               </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setView('planner')}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-2xl btn-theme px-4 py-2.5 text-sm font-bold text-white transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)]"
+                >
+                  <CalendarDays className="h-4 w-4" aria-hidden="true" />
+                  Plan an exam
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('assignments')}
+                  className="btn-3d inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white/70 px-4 py-2.5 text-sm font-bold theme-accent-text transition hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:bg-[color:var(--accent-soft)] dark:text-white"
+                >
+                  <ClipboardList className="h-4 w-4" aria-hidden="true" />
+                  View assignments
+                </button>
+              </div>
             </div>
-          ) : (
-            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-              {activities.slice(0, 6).map((act) => (
-                <li key={act.id} className="py-2.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                      {act.title}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 capitalize">
-                      {act.kind.replace('_', ' ')} · {new Date(act.createdAt).toLocaleDateString()}
-                    </p>
-                  </div>
-                  {act.xpDelta > 0 && (
-                    <span className="font-mono tabular-nums text-xs font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
-                      +{act.xpDelta} XP
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
           )}
-        </section>
-      </div>
+          {deadlines.length > 0 && overdueCount > 0 && (
+            <p className="mt-4 text-sm font-semibold text-amber-600 dark:text-amber-300">
+              Heads up: {overdueCount} published assignment{overdueCount === 1 ? ' is' : 's are'}{' '}
+              past due.
+            </p>
+          )}
+        </article>
+      </section>
+
+      {/* --------------------------- More tools (own sections since v9) */}
+      <section aria-label="More tools">
+        <h2 className="dash-h2 font-display mb-2.5 type-h2 font-extrabold text-slate-900 dark:text-white sm:mb-4">
+          More tools
+        </h2>
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-4 md:grid-cols-3 xl:grid-cols-6">
+          {MORE_TOOLS.map((tool) => {
+            const Icon = tool.icon;
+            return (
+              <button
+                key={tool.view}
+                type="button"
+                onClick={() => setView(tool.view)}
+                aria-label={`Open ${tool.label}`}
+                className="landing-glass-card card-3d group cursor-pointer rounded-2xl border border-white/40 p-3.5 text-left shadow-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-white/10 sm:rounded-3xl sm:p-4"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-lg ring-1 ring-white/50 transition-transform duration-300 group-hover:-rotate-6 group-hover:scale-110 sm:h-11 sm:w-11 sm:rounded-2xl"
+                  style={{
+                    backgroundImage: `radial-gradient(120% 120% at 28% 16%, rgba(255,255,255,0.55), transparent 46%), linear-gradient(145deg, ${tool.c1}, ${tool.c2})`,
+                  }}
+                >
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <span className="font-display mt-2.5 flex items-center gap-1 text-sm font-bold leading-tight text-slate-900 dark:text-white">
+                  <span className="min-w-0">{tool.label}</span>
+                  <ArrowRight
+                    className="h-3.5 w-3.5 shrink-0 theme-accent-text transition-transform group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </span>
+                <span className="mt-0.5 block text-[0.68rem] font-semibold leading-tight text-slate-500 dark:text-slate-400 sm:text-xs">
+                  {tool.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ------------------------------------------------ Recent activity */}
+      <section
+        aria-label="Recent activity"
+        className="landing-glass-card rounded-3xl border border-white/40 p-4 shadow-md dark:border-white/10 sm:rounded-[1.75rem] sm:p-6 lg:p-8"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-display type-h2 font-extrabold text-slate-900 dark:text-white">
+              Recent activity
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Your latest study moments, newest first.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setView('analytics')}
+            className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-bold theme-accent-text hover:underline"
+          >
+            View analytics
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {recentActivities.length > 0 ? (
+          <ul className="mt-5 divide-y divide-slate-200/70 dark:divide-white/10">
+            {recentActivities.map((activity) => (
+              <li key={activity.id} className="flex items-center gap-3 py-2.5 sm:gap-4 sm:py-3.5">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl icon-tile-3d dark:bg-[color:var(--accent-soft)]">
+                  <Sparkles className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold text-slate-900 dark:text-white">
+                    {activity.title}
+                  </span>
+                  <span className="block text-xs text-slate-500 dark:text-slate-400">
+                    {ACTIVITY_LABELS[activity.kind]} · {relativeTime(activity.createdAt)}
+                  </span>
+                </span>
+                {activity.xpDelta !== 0 && (
+                  <span className="theme-chip shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold">
+                    {activity.xpDelta > 0 ? '+' : ''}
+                    {activity.xpDelta} XP
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="mt-5 rounded-3xl border border-dashed border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white/50 px-6 py-10 text-center dark:bg-[#0B1020]/40">
+            <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl icon-tile-3d text-white">
+              <Sparkles className="h-7 w-7" aria-hidden="true" />
+            </span>
+            <h3 className="font-display mt-4 type-h3 font-bold text-slate-900 dark:text-white">
+              No activity yet
+            </h3>
+            <p className="mx-auto mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">
+              Upload a document, study a video, or take a quiz — your sessions and XP will appear
+              here.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setView('documents')}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-2xl btn-theme px-5 py-3 text-sm font-bold text-white transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)]"
+              >
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                Upload a PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => setView('quizzes')}
+                className="btn-3d inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white/70 px-5 py-3 text-sm font-bold theme-accent-text transition hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:bg-[color:var(--accent-soft)] dark:text-white"
+              >
+                <Target className="h-4 w-4" aria-hidden="true" />
+                Take a quiz
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

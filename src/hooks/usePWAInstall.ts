@@ -7,10 +7,35 @@ interface BeforeInstallPromptEvent extends Event {
 
 const DISMISS_KEY = 'studymate_pwa_banner_dismissed_v1';
 
+/**
+ * Module-level capture: `beforeinstallprompt` often fires BEFORE React
+ * mounts (or while the user is on the landing page), so a per-component
+ * listener misses it and the Install button does nothing. We capture the
+ * event once, as soon as this module loads, and share it with every hook
+ * instance (landing, banner, profile settings).
+ */
+let deferredPrompt: BeforeInstallPromptEvent | null = null;
+let installedFlag = false;
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((fn) => fn());
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    deferredPrompt = e as BeforeInstallPromptEvent;
+    emit();
+  });
+  window.addEventListener('appinstalled', () => {
+    installedFlag = true;
+    deferredPrompt = null;
+    emit();
+  });
+}
+
+export type InstallOutcome = 'accepted' | 'dismissed' | 'unavailable' | 'installed';
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
+  const [, setTick] = useState(0);
   const [isDismissed, setIsDismissed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(DISMISS_KEY) === 'true';
@@ -20,41 +45,43 @@ export function usePWAInstall() {
   });
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
-
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
+    const fn = () => setTick((t) => t + 1);
+    listeners.add(fn);
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
+      listeners.delete(fn);
     };
   }, []);
 
-  const install = async () => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+  const isIOS = /iphone|ipad|ipod/.test(ua);
+  const isAndroid = /android/.test(ua);
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true);
+  const isInstalled = installedFlag || isStandalone;
+
+  const install = async (): Promise<InstallOutcome> => {
+    if (isInstalled) return 'installed';
+    if (!deferredPrompt) return 'unavailable';
+    const promptEvent = deferredPrompt;
+    try {
+      await promptEvent.prompt();
+      const { outcome } = await promptEvent.userChoice;
+      if (outcome === 'accepted') {
+        installedFlag = true;
+        deferredPrompt = null;
+        emit();
+        return 'accepted';
+      }
+      deferredPrompt = null;
+      emit();
+      return 'dismissed';
+    } catch {
+      deferredPrompt = null;
+      emit();
+      return 'unavailable';
     }
-    return false;
   };
 
   const dismissBanner = () => {
@@ -79,6 +106,7 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isAndroid,
     isDismissed,
     install,
     dismissBanner,

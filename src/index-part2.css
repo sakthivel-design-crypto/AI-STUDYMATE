@@ -1,0 +1,801 @@
+/* index.css part 2/3 — main.tsx imports index.css, index-part2.css, index-part3.css, polish.css in this order. Split v18 (2027-01-01): single 153KB file exceeded deploy upload limit; staging-only split with trailing @import silently dropped half the CSS live. */
+/* ================================================================== */
+/* v6: FULL-SCREEN realistic 3D animated background per section.      */
+/* SectionArtBackground renders a fixed image layer behind the shell; */
+/* this block styles the scene, colour grade, glow/blink orbs, veil,  */
+/* crossfade and the stronger glass needed for readability over it.   */
+/* Motion is transform/opacity only; static under reduced motion.     */
+/* ================================================================== */
+
+.section-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  --art-scale: 1;
+}
+.section-bg-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.section-bg-layer.is-active { animation: section-bg-fade-in 0.9s ease both; }
+.section-bg-layer.is-leaving { animation: section-bg-fade-out 0.9s ease both; }
+@keyframes section-bg-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes section-bg-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* The realistic 3D scene itself: cover-cropped, hue-graded into the
+   section colour, slowly zooming/panning (Ken Burns). */
+.section-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+  pointer-events: none;
+  will-change: transform;
+  filter:
+    hue-rotate(var(--bg-hue, 0deg))
+    saturate(var(--bg-sat, 1.65))
+    brightness(var(--bg-bright, 1.03))
+    contrast(1.06);
+}
+.dark .section-bg-img { --bg-sat: 1.5; --bg-bright: 0.52; }
+/* Landing is a bright page even in dark mode: keep its scene bright. */
+.dark .section-bg-layer[data-section-bg='landing'] .section-bg-img {
+  --bg-sat: 1.65;
+  --bg-bright: 1.03;
+}
+.section-bg-img-a { animation: section-bg-kenburns-a 38s ease-in-out infinite alternate; }
+.section-bg-img-b { animation: section-bg-kenburns-b 42s ease-in-out infinite alternate; }
+@keyframes section-bg-kenburns-a {
+  from { transform: scale(1.1) translate3d(-1.4%, -1%, 0); }
+  to { transform: scale(1.24) translate3d(1.6%, 1.4%, 0); }
+}
+@keyframes section-bg-kenburns-b {
+  from { transform: scale(1.22) translate3d(1.5%, 1.2%, 0); }
+  to { transform: scale(1.1) translate3d(-1.6%, -1.2%, 0); }
+}
+
+/* Section-colour grade wash: makes reused art read as a new theme. */
+.section-bg-grade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: overlay;
+  opacity: 0.62;
+  background:
+    radial-gradient(54rem 36rem at 88% -8%, var(--art-3), transparent 62%),
+    radial-gradient(48rem 34rem at -10% 36%, var(--art-2), transparent 62%),
+    radial-gradient(44rem 32rem at 52% 114%, var(--art-1), transparent 62%),
+    linear-gradient(138deg, var(--art-1), var(--art-2) 52%, var(--art-3));
+}
+.dark .section-bg-grade { opacity: 0.5; }
+.dark .section-bg-layer[data-section-bg='landing'] .section-bg-grade { opacity: 0.62; }
+
+/* Readability veil: strongest where headings/nav sit (top + bottom),
+   lighter through the middle so the 3D scene stays clearly visible. */
+.section-bg-veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.68) 0%,
+    rgba(255, 255, 255, 0.4) 30%,
+    rgba(255, 255, 255, 0.44) 62%,
+    rgba(255, 255, 255, 0.7) 100%
+  );
+}
+.dark .section-bg-veil {
+  background: linear-gradient(
+    180deg,
+    rgba(7, 11, 24, 0.74) 0%,
+    rgba(7, 11, 24, 0.52) 30%,
+    rgba(7, 11, 24, 0.56) 62%,
+    rgba(7, 11, 24, 0.8) 100%
+  );
+}
+.dark .section-bg-layer[data-section-bg='landing'] .section-bg-veil {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.68) 0%,
+    rgba(255, 255, 255, 0.4) 30%,
+    rgba(255, 255, 255, 0.44) 62%,
+    rgba(255, 255, 255, 0.7) 100%
+  );
+}
+
+/* Floating glow orbs: soft colour light that breathes/blinks. */
+.section-bg-orb {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.section-bg-orb-a {
+  width: 21rem; height: 21rem; right: -6rem; top: -7rem;
+  background: radial-gradient(circle at 38% 34%, rgba(255,255,255,0.85), color-mix(in srgb, var(--art-3) 62%, transparent) 46%, transparent 70%);
+  animation: section-bg-orb-blink 6.5s ease-in-out infinite alternate;
+}
+.section-bg-orb-b {
+  width: 16rem; height: 16rem; left: -5rem; top: 42%;
+  background: radial-gradient(circle at 38% 34%, rgba(255,255,255,0.8), color-mix(in srgb, var(--art-2) 60%, transparent) 46%, transparent 70%);
+  animation: section-bg-orb-blink 8s ease-in-out -2.4s infinite alternate-reverse;
+}
+.section-bg-orb-c {
+  width: 13rem; height: 13rem; left: 40%; bottom: -6rem;
+  background: radial-gradient(circle at 38% 34%, rgba(255,255,255,0.8), color-mix(in srgb, var(--art-1) 58%, transparent) 46%, transparent 70%);
+  animation: section-bg-orb-blink 7.2s ease-in-out -4s infinite alternate;
+}
+@keyframes section-bg-orb-blink {
+  from { transform: translate3d(0, 0, 0) scale(0.92); opacity: 0.55; }
+  to { transform: translate3d(-26px, 20px, 0) scale(1.1); opacity: 0.95; }
+}
+
+/* Tiny blink sparkles scattered over the scene. */
+.section-bg-spark {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: section-bg-spark-blink 3.6s ease-in-out infinite;
+}
+@keyframes section-bg-spark-blink {
+  0%, 100% { transform: scale(1); opacity: 0.95; }
+  50% { transform: scale(0.45); opacity: 0.25; }
+}
+
+@media (max-width: 767px) {
+  .section-bg { --art-scale: 0.62; }
+  .section-bg-orb-a { width: 14rem; height: 14rem; right: -5rem; top: -5rem; }
+  .section-bg-orb-b { width: 11rem; height: 11rem; left: -4rem; }
+  .section-bg-orb-c { display: none; }
+  /* Slightly stronger veil on phones: text sits closer to the art. */
+  .section-bg-veil {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.74) 0%,
+      rgba(255, 255, 255, 0.48) 30%,
+      rgba(255, 255, 255, 0.52) 62%,
+      rgba(255, 255, 255, 0.76) 100%
+    );
+  }
+  .dark .section-bg-veil {
+    background: linear-gradient(
+      180deg,
+      rgba(7, 11, 24, 0.8) 0%,
+      rgba(7, 11, 24, 0.6) 30%,
+      rgba(7, 11, 24, 0.64) 62%,
+      rgba(7, 11, 24, 0.86) 100%
+    );
+  }
+  .dark .section-bg-layer[data-section-bg='landing'] .section-bg-veil {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.74) 0%,
+      rgba(255, 255, 255, 0.48) 30%,
+      rgba(255, 255, 255, 0.52) 62%,
+      rgba(255, 255, 255, 0.76) 100%
+    );
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section-bg-layer,
+  .section-bg-img,
+  .section-bg-orb,
+  .section-bg-spark,
+  .section-bg .section-art-tile {
+    animation: none !important;
+  }
+  .section-bg-layer.is-leaving { opacity: 0; }
+}
+
+@media print {
+  .section-bg { display: none; }
+}
+
+/* Stronger glass over the full-screen scene: sidebar, bottom nav,
+   footer and content cards stay solid enough to read at a glance. */
+.liquid-glass {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.93),
+    rgba(238, 242, 255, 0.84) 45%,
+    rgba(224, 231, 255, 0.76)
+  );
+}
+.dark .liquid-glass {
+  background: linear-gradient(
+    135deg,
+    rgba(30, 38, 66, 0.88),
+    rgba(17, 24, 48, 0.84) 45%,
+    rgba(76, 29, 149, 0.55)
+  );
+}
+.frosted-glass { background: rgba(255, 255, 255, 0.84); }
+.dark .frosted-glass { background: rgba(11, 16, 32, 0.82); }
+
+/* Landing sits on the same full-screen scene: drop its opaque page
+   gradient (landing.css) so the animated 3D background shows through.
+   Higher specificity than .lp-root, so import order cannot undo it. */
+[data-view-theme='landing'] .lp-root {
+  background: transparent;
+}
+
+/* ================================================================== */
+/* v6 mobile fit: installed app must feel native-sized on phones.     */
+/* Viewport is width=device-width, initial-scale=1, viewport-fit=     */
+/* cover (index.html). Here: no text inflation, compact type/spacing  */
+/* at <=480px, and extra compaction in standalone (installed PWA).    */
+/* ================================================================== */
+
+html {
+  -webkit-text-size-adjust: 100%;
+  -moz-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@media (max-width: 480px) {
+  /* Root scale down: every rem (type, padding, gaps) shrinks ~6%. */
+  html { font-size: 15px; }
+  body { font-size: 0.9375rem; line-height: 1.55; }
+
+  /* Typography scale: titles stop shouting, body stays readable. */
+  .type-hero { font-size: 1.95rem; line-height: 1.08; }
+  .type-h1 { font-size: 1.45rem; line-height: 1.15; }
+  .type-h2 { font-size: 1.28rem; line-height: 1.18; }
+  .type-h3 { font-size: 1.02rem; }
+  .type-lead { font-size: 0.95rem; line-height: 1.55; }
+  .type-body { font-size: 0.9rem; line-height: 1.55; }
+  .app-shell .text-4xl { font-size: 1.65rem; line-height: 1.15; }
+  .app-shell .text-3xl { font-size: 1.45rem; line-height: 1.18; }
+  .app-shell .text-2xl { font-size: 1.25rem; line-height: 1.22; }
+  .app-shell .text-xl { font-size: 1.1rem; line-height: 1.28; }
+  .app-shell .text-lg { font-size: 1.02rem; line-height: 1.35; }
+  .app-shell .text-base { font-size: 0.94rem; line-height: 1.5; }
+
+  /* Content column: tighter gutters, room for bottom nav kept. */
+  .shell-content-pad {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+    padding-top: 0.85rem;
+  }
+
+  /* Compact cards / banners / gaps (utility paddings scaled down). */
+  .app-shell .p-8 { padding: 1.15rem; }
+  .app-shell .p-6 { padding: 1rem; }
+  .app-shell .p-5 { padding: 0.9rem; }
+  .app-shell .gap-6 { gap: 1rem; }
+  .app-shell .gap-5 { gap: 0.85rem; }
+  .app-shell .gap-4 { gap: 0.75rem; }
+  .section-banner { border-radius: 1.25rem; }
+  .section-scene { width: 44%; opacity: 0.5; }
+  .card-3d { border-radius: 1.25rem; }
+
+  /* Topbar + bottom nav: compact, still >=40px touch targets. */
+  .app-shell header[class*='sticky'] > div { height: 3.25rem; padding-inline: 0.75rem; }
+  nav[aria-label='Mobile'] > div { margin-inline: 0.5rem; padding: 0.35rem; border-radius: 1.35rem; }
+  nav[aria-label='Mobile'] button { min-height: 50px; font-size: 10.5px; }
+
+  /* Buttons: visually compact, touch target stays 42-44px. */
+  .app-shell button { min-height: 40px; }
+  .btn-3d, .btn-theme { min-height: 44px; padding-block: 0.6rem; font-size: 0.9rem; }
+
+  /* Inputs: 16px font prevents iOS zoom; height stays compact. */
+  .app-shell input, .app-shell select {
+    min-height: 42px;
+    padding-top: 0.55rem;
+    padding-bottom: 0.55rem;
+  }
+  .app-shell textarea { padding-top: 0.6rem; padding-bottom: 0.6rem; }
+
+  /* Landing compact (higher specificity than landing.css rules). */
+  [data-view-theme='landing'] .lp-wrap { padding-inline: 0.85rem; }
+  [data-view-theme='landing'] .lp-nav { padding: 0.5rem 0.6rem 0; }
+  [data-view-theme='landing'] .lp-h1 { font-size: 2.05rem; line-height: 1.08; }
+  [data-view-theme='landing'] .lp-h2 { font-size: 1.45rem; line-height: 1.15; }
+  [data-view-theme='landing'] .lp-lede { font-size: 0.94rem; line-height: 1.55; }
+  [data-view-theme='landing'] .lp-hero-grid { gap: 1.6rem; padding-block: 1.4rem 2rem; }
+  [data-view-theme='landing'] .lp-section { padding-block: 2.2rem; }
+  [data-view-theme='landing'] .lp-btn {
+    min-height: 48px;
+    padding: 0.7rem 1.1rem;
+    font-size: 0.9rem;
+    border-radius: 0.95rem;
+  }
+  [data-view-theme='landing'] .lp-btn-sm { min-height: 42px; padding: 0.55rem 0.95rem; }
+  [data-view-theme='landing'] .lp-btn-nav { min-height: 40px; padding: 0.5rem 0.9rem; }
+  [data-view-theme='landing'] .lp-card { border-radius: 1.25rem; }
+  [data-view-theme='landing'] .lp-dash { padding: 1rem; }
+  [data-view-theme='landing'] .lp-cta { border-radius: 1.5rem; }
+}
+
+/* Installed PWA / APK (standalone): native-app scale + safe areas. */
+@media (display-mode: standalone) {
+  .app-shell { padding-top: env(safe-area-inset-top); }
+  [data-view-theme='landing'] .lp-nav {
+    top: 0;
+    padding-top: calc(0.5rem + env(safe-area-inset-top));
+  }
+  /* No browser chrome to hide behind: keep the scene truly full-screen
+     and the content clear of the home indicator. */
+  .section-bg { height: 100dvh; }
+}
+@media (display-mode: standalone) and (max-width: 480px) {
+  /* A touch smaller again when installed, like a native app. */
+  html { font-size: 14.5px; }
+  .shell-content-pad {
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* ================================================================== */
+/* v7 (Vel screenshot feedback): vivid blinking/shining/rotating 3D   */
+/* backgrounds, compact phone dashboard, landing mockup contrast,     */
+/* flipping hero logo + full-screen sparkles. Transform/opacity only. */
+/* ================================================================== */
+
+/* ---- 3. Backgrounds: scene clearly visible, veil much lighter ---- */
+.section-bg-img { --bg-sat: 1.9; --bg-bright: 1.07; filter: hue-rotate(var(--bg-hue, 0deg)) saturate(var(--bg-sat)) brightness(var(--bg-bright)) contrast(1.1); }
+.dark .section-bg-img { --bg-sat: 1.75; --bg-bright: 0.62; }
+.dark .section-bg-layer[data-section-bg='landing'] .section-bg-img { --bg-sat: 1.9; --bg-bright: 1.07; }
+.section-bg-grade { opacity: 0.78; }
+.dark .section-bg-grade { opacity: 0.62; }
+.dark .section-bg-layer[data-section-bg='landing'] .section-bg-grade { opacity: 0.78; }
+.section-bg-veil {
+  background: linear-gradient(180deg,
+    rgba(255,255,255,0.36) 0%, rgba(255,255,255,0.10) 28%,
+    rgba(255,255,255,0.14) 62%, rgba(255,255,255,0.40) 100%);
+}
+.dark .section-bg-veil {
+  background: linear-gradient(180deg,
+    rgba(7,11,24,0.46) 0%, rgba(7,11,24,0.24) 28%,
+    rgba(7,11,24,0.28) 62%, rgba(7,11,24,0.52) 100%);
+}
+.dark .section-bg-layer[data-section-bg='landing'] .section-bg-veil {
+  background: linear-gradient(180deg,
+    rgba(255,255,255,0.36) 0%, rgba(255,255,255,0.10) 28%,
+    rgba(255,255,255,0.14) 62%, rgba(255,255,255,0.40) 100%);
+}
+/* Content cards keep strong contrast over the vivid scene. */
+.liquid-glass { background: linear-gradient(135deg, rgba(255,255,255,0.96), rgba(238,242,255,0.92) 45%, rgba(224,231,255,0.88)); }
+.landing-glass-card { background: linear-gradient(150deg, rgba(255,255,255,0.97), rgba(238,242,255,0.93) 55%, rgba(224,231,255,0.89)); }
+.frosted-glass { background: rgba(255,255,255,0.92); }
+.dark .liquid-glass { background: linear-gradient(135deg, rgba(30,38,66,0.94), rgba(17,24,48,0.92) 45%, rgba(76,29,149,0.72)); }
+.dark .landing-glass-card { background: linear-gradient(150deg, rgba(23,30,56,0.94), rgba(14,19,40,0.92) 55%, rgba(49,32,96,0.78)); }
+.dark .frosted-glass { background: rgba(11,16,32,0.9); }
+
+/* Shining sweep across the full screen. */
+.section-bg-shine {
+  position: absolute; inset: -20% -60%; pointer-events: none; will-change: transform, opacity;
+  background: linear-gradient(115deg, transparent 42%, rgba(255,255,255,0.34) 50%, color-mix(in srgb, var(--art-3) 26%, transparent) 54%, transparent 62%);
+  animation: section-bg-shine-sweep 7s ease-in-out infinite;
+}
+@keyframes section-bg-shine-sweep {
+  0% { transform: translate3d(-38%, 0, 0); opacity: 0; }
+  18% { opacity: 1; }
+  46% { transform: translate3d(38%, 0, 0); opacity: 0; }
+  100% { transform: translate3d(38%, 0, 0); opacity: 0; }
+}
+/* Rotating 3D rings: dashed ring spinning on a tilted plane. */
+.section-bg-ring3d {
+  position: absolute; border-radius: 999px; pointer-events: none; will-change: transform, opacity;
+  border: 3px dashed color-mix(in srgb, var(--art-2) 72%, #ffffff);
+  box-shadow: 0 0 26px color-mix(in srgb, var(--art-2) 55%, transparent), inset 0 0 22px color-mix(in srgb, var(--art-3) 40%, transparent);
+}
+.section-bg-ring3d-a { width: 240px; height: 240px; right: -70px; top: 16%; animation: section-bg-ring-spin 18s linear infinite; }
+.section-bg-ring3d-b { width: 160px; height: 160px; left: -52px; bottom: 12%; border-color: color-mix(in srgb, var(--art-3) 72%, #ffffff); animation: section-bg-ring-spin 22s linear infinite reverse; }
+@keyframes section-bg-ring-spin {
+  from { transform: perspective(700px) rotateX(58deg) rotateZ(0deg); opacity: 0.85; }
+  50% { opacity: 0.45; }
+  to { transform: perspective(700px) rotateX(58deg) rotateZ(360deg); opacity: 0.85; }
+}
+/* Orbiting glossy orbs on a tilted 3D orbit. */
+.section-bg-orbit {
+  position: absolute; border-radius: 999px; pointer-events: none; will-change: transform;
+  border: 1.5px solid color-mix(in srgb, var(--art-1) 45%, transparent);
+}
+.section-bg-orbit-a { width: 300px; height: 300px; left: -110px; top: -90px; animation: section-bg-orbit-spin 16s linear infinite; }
+.section-bg-orbit-b { width: 220px; height: 220px; right: -70px; bottom: -70px; animation: section-bg-orbit-spin 20s linear infinite reverse; }
+.section-bg-orbit-orb {
+  position: absolute; left: 50%; top: -17px; width: 34px; height: 34px; margin-left: -17px; border-radius: 999px;
+  background: radial-gradient(circle at 32% 26%, #ffffff, color-mix(in srgb, var(--art-3) 78%, #ffffff) 42%, var(--art-2) 100%);
+  box-shadow: 0 14px 28px -8px color-mix(in srgb, var(--art-2) 80%, transparent), 0 0 22px color-mix(in srgb, var(--art-3) 70%, transparent);
+}
+.section-bg-orbit-b .section-bg-orbit-orb { width: 26px; height: 26px; top: -13px; margin-left: -13px; }
+@keyframes section-bg-orbit-spin {
+  from { transform: perspective(800px) rotateX(64deg) rotateZ(0deg); }
+  to { transform: perspective(800px) rotateX(64deg) rotateZ(360deg); }
+}
+/* Twinkling stars + stronger blink on sparks/orbs/tiles. */
+.section-bg-star {
+  position: absolute; pointer-events: none; line-height: 1; will-change: transform, opacity;
+  text-shadow: 0 0 12px currentColor, 0 0 26px currentColor;
+  animation: section-bg-star-twinkle 2.8s ease-in-out infinite;
+}
+@keyframes section-bg-star-twinkle {
+  0%, 100% { transform: scale(0.35) rotate(0deg); opacity: 0.15; }
+  50% { transform: scale(1.15) rotate(40deg); opacity: 1; }
+}
+.section-bg-spark { animation-duration: 2.6s; }
+@keyframes section-bg-spark-blink {
+  0%, 100% { transform: scale(1.25); opacity: 1; }
+  50% { transform: scale(0.35); opacity: 0.2; }
+}
+@keyframes section-bg-orb-blink {
+  from { transform: translate3d(0,0,0) scale(0.9); opacity: 0.5; }
+  to { transform: translate3d(-30px,24px,0) scale(1.14); opacity: 1; }
+}
+/* Section tiles now flip in 3D while floating. */
+.section-bg .section-art-tile {
+  opacity: 0.96; transform-style: preserve-3d;
+  animation: section-bg-tile-flip 9s ease-in-out infinite alternate;
+}
+@keyframes section-bg-tile-flip {
+  from { transform: perspective(650px) translateY(8px) rotate(var(--art-rot, 0deg)) rotateY(-24deg) rotateX(8deg) scale(var(--art-scale, 1)); }
+  to { transform: perspective(650px) translateY(-14px) rotate(calc(var(--art-rot, 0deg) + 5deg)) rotateY(24deg) rotateX(-8deg) scale(var(--art-scale, 1)); }
+}
+@media (max-width: 767px) {
+  .section-bg-veil {
+    background: linear-gradient(180deg,
+      rgba(255,255,255,0.44) 0%, rgba(255,255,255,0.16) 28%,
+      rgba(255,255,255,0.20) 62%, rgba(255,255,255,0.48) 100%);
+  }
+  .dark .section-bg-veil {
+    background: linear-gradient(180deg,
+      rgba(7,11,24,0.54) 0%, rgba(7,11,24,0.32) 28%,
+      rgba(7,11,24,0.36) 62%, rgba(7,11,24,0.60) 100%);
+  }
+  .dark .section-bg-layer[data-section-bg='landing'] .section-bg-veil {
+    background: linear-gradient(180deg,
+      rgba(255,255,255,0.44) 0%, rgba(255,255,255,0.16) 28%,
+      rgba(255,255,255,0.20) 62%, rgba(255,255,255,0.48) 100%);
+  }
+  /* Fewer, smaller movers on phones (performance). */
+  .section-bg-star-desktop, .section-bg-orbit-b, .section-bg-ring3d-b { display: none; }
+  .section-bg-ring3d-a { width: 150px; height: 150px; right: -52px; }
+  .section-bg-orbit-a { width: 190px; height: 190px; left: -76px; top: -64px; }
+  .section-bg .section-art-tile { --art-scale: 0.78; }
+}
+
+/* ---- Logo 3D flip (hero / mockup / CTA) ---- */
+.logo-3d-stage { position: relative; display: inline-flex; flex: none; perspective: 700px; }
+.logo-3d-flip { display: inline-flex; transform-style: preserve-3d; will-change: transform; animation: logo-3d-flip 6s ease-in-out infinite; }
+.logo-3d-flip svg { backface-visibility: visible; }
+.logo-3d-shadow {
+  position: absolute; left: 12%; right: 12%; bottom: -9px; height: 10px; border-radius: 999px;
+  background: radial-gradient(ellipse at center, rgba(49,10,101,0.42), transparent 70%);
+  animation: logo-3d-shadow 6s ease-in-out infinite; pointer-events: none;
+}
+@keyframes logo-3d-flip {
+  0% { transform: rotateY(0deg) translateY(0); }
+  38% { transform: rotateY(180deg) translateY(-5px); }
+  50% { transform: rotateY(180deg) translateY(-5px); }
+  88%, 100% { transform: rotateY(360deg) translateY(0); }
+}
+@keyframes logo-3d-shadow {
+  0%, 100% { transform: scaleX(1); opacity: 0.85; }
+  44%, 56% { transform: scaleX(0.62); opacity: 0.45; }
+}
+
+/* ---- 2. Landing: hero logo row, floating chips, sparkles, mockup ---- */
+.lp-hero-logo-row { position: relative; display: flex; align-items: center; width: fit-content; margin-bottom: 1.1rem; padding: 0.35rem 0.6rem 0.35rem 0.35rem; }
+.lp-hero-logo-halo {
+  position: absolute; inset: -14px -26px -14px -14px; border-radius: 999px; pointer-events: none;
+  background: radial-gradient(circle at 30% 40%, rgba(124,58,237,0.34), rgba(236,72,153,0.2) 55%, transparent 72%);
+  animation: lp-halo-blink 3.2s ease-in-out infinite alternate;
+}
+@keyframes lp-halo-blink { from { opacity: 0.55; transform: scale(0.94); } to { opacity: 1; transform: scale(1.06); } }
+.lp-hero-chip {
+  position: absolute; display: flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 10px; color: #fff; pointer-events: none;
+  border: 1px solid rgba(255,255,255,0.6);
+  box-shadow: 0 14px 24px -10px rgba(49,10,101,0.55), inset 0 2px 3px rgba(255,255,255,0.55);
+  animation: lp-chip-float 4.6s ease-in-out infinite alternate; will-change: transform;
+}
+.lp-hero-chip-a { right: -34px; top: -8px; background: linear-gradient(145deg, #60a5fa, #2563eb); }
+.lp-hero-chip-b { right: -58px; bottom: 2px; background: linear-gradient(145deg, #fbbf24, #d97706); animation-delay: -1.4s; }
+.lp-hero-chip-c { right: -16px; bottom: -14px; background: linear-gradient(145deg, #f472b6, #db2777); animation-delay: -2.6s; }
+.lp-hero-chip-d { left: -12px; top: -14px; width: 26px; height: 26px; background: linear-gradient(145deg, #2dd4bf, #0d9488); animation-delay: -0.8s; }
+@keyframes lp-chip-float {
+  from { transform: perspective(500px) translateY(4px) rotate(-7deg) rotateY(-18deg); }
+  to { transform: perspective(500px) translateY(-8px) rotate(7deg) rotateY(18deg); }
+}
+/* Full-screen blinking sparkles + shine over the hero. */
+.lp-sparkle-layer { position: fixed; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.lp-sparkle-layer * { pointer-events: none !important; }
+.lp-sparkle {
+  position: absolute; line-height: 1; will-change: transform, opacity;
+  text-shadow: 0 0 10px currentColor, 0 0 24px currentColor;
+  animation: lp-sparkle-twinkle 2.6s ease-in-out infinite;
+}
+@keyframes lp-sparkle-twinkle {
+  0%, 100% { transform: scale(0.3) rotate(0deg); opacity: 0.1; }
+  50% { transform: scale(1.2) rotate(45deg); opacity: 1; }
+}
+.lp-hero-shine {
+  position: absolute; inset: -20% -60%; pointer-events: none; will-change: transform, opacity;
+  background: linear-gradient(115deg, transparent 43%, rgba(255,255,255,0.4) 50%, rgba(245,158,11,0.22) 54%, transparent 62%);
+  animation: section-bg-shine-sweep 8s ease-in-out infinite;
+}
+@media (max-width: 767px) { .lp-sparkle-desktop { display: none; } }
+/* LandingArtBackground rings/orbits/shine (landing.css untouched). */
+[data-view-theme='landing'] .lp-ring3d {
+  position: absolute; border-radius: 999px; pointer-events: none;
+  border: 3px dashed rgba(124,58,237,0.5);
+  box-shadow: 0 0 30px rgba(124,58,237,0.35), inset 0 0 24px rgba(236,72,153,0.28);
+  animation: section-bg-ring-spin 20s linear infinite;
+}
+[data-view-theme='landing'] .lp-ring3d-a { width: 260px; height: 260px; right: -80px; top: 9%; }
+[data-view-theme='landing'] .lp-ring3d-b { width: 180px; height: 180px; left: -64px; top: 44%; border-color: rgba(236,72,153,0.5); animation-direction: reverse; }
+[data-view-theme='landing'] .lp-orbit {
+  position: absolute; border-radius: 999px; pointer-events: none;
+  border: 1.5px solid rgba(37,99,235,0.4); animation: section-bg-orbit-spin 17s linear infinite;
+}
+[data-view-theme='landing'] .lp-orbit-a { width: 320px; height: 320px; left: -130px; top: -110px; }
+[data-view-theme='landing'] .lp-orbit-b { width: 240px; height: 240px; right: -90px; top: 58%; animation-direction: reverse; }
+[data-view-theme='landing'] .lp-orbit-orb {
+  position: absolute; left: 50%; top: -16px; width: 32px; height: 32px; margin-left: -16px; border-radius: 999px;
+  background: radial-gradient(circle at 32% 26%, #ffffff, #f9a8d4 42%, #7c3aed 100%);
+  box-shadow: 0 14px 28px -8px rgba(124,58,237,0.8), 0 0 22px rgba(236,72,153,0.7);
+}
+[data-view-theme='landing'] .lp-shine-sweep {
+  position: absolute; inset: -20% -60%; pointer-events: none;
+  background: linear-gradient(115deg, transparent 43%, rgba(255,255,255,0.36) 50%, transparent 62%);
+  animation: section-bg-shine-sweep 9s ease-in-out infinite;
+}
+@media (max-width: 767px) {
+  [data-view-theme='landing'] .lp-ring3d-b, [data-view-theme='landing'] .lp-orbit-b { display: none; }
+  [data-view-theme='landing'] .lp-ring3d-a { width: 160px; height: 160px; right: -60px; }
+  [data-view-theme='landing'] .lp-orbit-a { width: 200px; height: 200px; left: -88px; top: -76px; }
+  .lp-hero-chip-b { right: -44px; }
+}
+/* Mockup: dark ink on solid white, numbers in strong section colour. */
+[data-view-theme='landing'] .lp-dash { color: #1b1440; overflow: visible; }
+[data-view-theme='landing'] .lp-dash-card { background: #ffffff; color: #1b1440; overflow: visible; }
+[data-view-theme='landing'] .lp-mock-value { font-variant-numeric: tabular-nums; text-shadow: none; }
+[data-view-theme='landing'] .lp-mock-label { color: #453d75; white-space: normal; overflow-wrap: normal; }
+[data-view-theme='landing'] .lp-float-book, [data-view-theme='landing'] .lp-float-quiz { z-index: 4; }
+
+/* ---- 1. Dashboard phone density (360-430px app feel) ---- */
+.dash-jump-img { height: 100%; }
+@media (max-width: 640px) {
+  .dash-root .dash-h2 { font-size: 1.12rem; line-height: 1.2; }
+  .dash-root .type-h1 { font-size: 1.32rem; line-height: 1.15; }
+  .dash-root .type-body { font-size: 0.84rem; line-height: 1.45; }
+  .dash-hero-art { transform: scale(0.62); transform-origin: center right; }
+  .dash-root .section-banner { border-radius: 1.35rem; }
+  /* Compact topbar + bottom nav, touch targets stay >=44px. */
+  .app-shell header[class*='sticky'] > div { height: 3rem; padding-inline: 0.65rem; }
+  nav[aria-label='Mobile'] > div { margin-inline: 0.45rem; padding: 0.3rem; border-radius: 1.25rem; }
+  nav[aria-label='Mobile'] button { min-height: 46px; font-size: 10px; }
+  .shell-content-pad { padding-left: 0.7rem; padding-right: 0.7rem; padding-top: 0.7rem; }
+}
+
+/* ---- Reduced motion: everything above goes static ---- */
+@media (prefers-reduced-motion: reduce) {
+  .section-bg-shine, .section-bg-ring3d, .section-bg-orbit, .section-bg-star,
+  .section-bg .section-art-tile, .logo-3d-flip, .logo-3d-shadow,
+  .lp-sparkle, .lp-hero-shine, .lp-hero-chip, .lp-hero-logo-halo,
+  [data-view-theme='landing'] .lp-ring3d, [data-view-theme='landing'] .lp-orbit,
+  [data-view-theme='landing'] .lp-shine-sweep {
+    animation: none !important;
+  }
+  .lp-sparkle, .section-bg-star { opacity: 0.55; transform: none; }
+  .section-bg-shine, .lp-hero-shine, [data-view-theme='landing'] .lp-shine-sweep { opacity: 0; }
+}
+@media print {
+  .lp-sparkle-layer { display: none; }
+}
+
+/* v7 performance: fast smooth scroll, content never blank-then-pop */
+.page-enter-3d { animation-duration: 0.18s; }
+@keyframes page-enter-3d {
+  0% { opacity: 0.55; }
+  100% { opacity: 1; }
+}
+.reveal-3d, .lp-reveal {
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.2s ease;
+  transition-delay: 0s !important;
+}
+.reveal-3d.is-visible, .lp-reveal.is-visible { opacity: 1; transform: none; }
+html { -webkit-overflow-scrolling: touch; }
+@media (max-width: 640px) {
+  .glass, .glass-strong, .card-theme, .section-banner {
+    backdrop-filter: blur(6px) saturate(1.25);
+    -webkit-backdrop-filter: blur(6px) saturate(1.25);
+  }
+  .reveal-3d, .lp-reveal { opacity: 1; transform: none; transition: none; }
+}
+
+/* ============================================================
+   v8 LANDING reference animation (Piece B) — landing-scoped only.
+   Cozy warm desk/library scene, 3D open book with page flip,
+   orbiting symbol coins, grad cap / glowing bulb / globe,
+   EN-தமிழ் pill toggle. Classes: landing- / hero-book- prefixes.
+   ============================================================ */
+.landing-warm-glow { position: absolute; border-radius: 50%; pointer-events: none; filter: blur(60px); }
+.landing-warm-glow-a { width: 30rem; height: 30rem; right: -8rem; top: 4rem; opacity: 0.5; background: radial-gradient(circle at 40% 40%, #fcd34d, #f59e0b 65%, transparent 72%); animation: landing-warm-drift 15s ease-in-out infinite alternate; }
+.landing-warm-glow-b { width: 24rem; height: 24rem; left: -7rem; top: 30rem; opacity: 0.38; background: radial-gradient(circle at 40% 40%, #6ee7b7, #0d9488 65%, transparent 72%); animation: landing-warm-drift 18s ease-in-out infinite alternate-reverse; }
+@keyframes landing-warm-drift { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(-2rem, 1.6rem, 0) scale(1.07); } }
+
+/* Tamil hero copy: no uppercase/letterspacing, slightly smaller H1 */
+.lp-root .landing-eyebrow-ta { letter-spacing: 0.01em; text-transform: none; font-size: 0.82rem; }
+.lp-root .landing-h1-ta { font-size: clamp(1.95rem, 7.4vw, 3.7rem); line-height: 1.18; letter-spacing: -0.01em; }
+
+/* ---------- scene frame ---------- */
+.hero-book-scene {
+  position: relative; width: 100%; max-width: 36rem; margin-inline: auto;
+  height: clamp(21rem, 82vw, 29rem);
+  border-radius: 2rem; overflow: hidden; isolation: isolate;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 48px 90px -38px rgba(69, 26, 3, 0.65), 0 24px 48px -24px rgba(76, 29, 149, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  background: linear-gradient(180deg, #fef3c7, #fde68a 55%, #b45309);
+}
+.hero-book-bg {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 62%;
+  filter: sepia(0.32) saturate(1.22) hue-rotate(-10deg) brightness(1.04) contrast(1.02);
+  transform: scale(1.04);
+}
+.hero-book-warmth {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(120% 78% at 50% 30%, rgba(255, 237, 213, 0.10), transparent 55%),
+    radial-gradient(90% 60% at 82% 8%, rgba(251, 191, 36, 0.34), transparent 60%),
+    radial-gradient(80% 55% at 10% 16%, rgba(45, 212, 191, 0.20), transparent 60%),
+    linear-gradient(180deg, rgba(69, 26, 3, 0.16), transparent 32%, transparent 62%, rgba(69, 26, 3, 0.42));
+}
+.hero-book-orbit-ring {
+  position: absolute; left: 50%; top: 44%; width: 86%; height: 62%; z-index: 6;
+  transform: translate(-50%, -50%) rotate(-5deg); border-radius: 50%; pointer-events: none;
+  border: 2px dashed rgba(255, 251, 235, 0.75);
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.35), inset 0 0 24px rgba(251, 191, 36, 0.18);
+  animation: hero-book-ring-sway 9s ease-in-out infinite alternate;
+}
+@keyframes hero-book-ring-sway {
+  from { transform: translate(-50%, -50%) rotate(-6deg) scale(1); }
+  to { transform: translate(-50%, -50%) rotate(-3.5deg) scale(1.02); }
+}
+.hero-book-desk-glow {
+  position: absolute; left: 50%; bottom: 15%; width: 72%; height: 16%; z-index: 5;
+  transform: translateX(-50%); border-radius: 50%; pointer-events: none;
+  background: radial-gradient(50% 50% at 50% 50%, rgba(253, 224, 171, 0.85), rgba(245, 158, 11, 0.28) 58%, transparent 72%);
+  filter: blur(6px);
+  animation: hero-book-glow-pulse 4.4s ease-in-out infinite alternate;
+}
+@keyframes hero-book-glow-pulse { from { opacity: 0.65; } to { opacity: 1; } }
+.landing-hero-sparkle {
+  position: absolute; z-index: 34; line-height: 1; pointer-events: none;
+  text-shadow: 0 0 12px rgba(251, 191, 36, 0.95);
+  animation: landing-hero-twinkle 2.7s ease-in-out infinite; will-change: transform, opacity;
+}
+@keyframes landing-hero-twinkle {
+  0%, 100% { transform: scale(0.45) rotate(0deg); opacity: 0.25; }
+  50% { transform: scale(1.18) rotate(28deg); opacity: 1; }
+}
+
+/* ---------- floating cap / bulb / globe ---------- */
+.landing-hero-float { position: absolute; z-index: 32; pointer-events: none; will-change: transform; }
+.landing-hero-svg { display: block; width: 100%; height: auto; filter: drop-shadow(0 16px 18px rgba(69, 26, 3, 0.42)); }
+.landing-hero-cap {
+  left: 3.5%; top: 5%; width: clamp(4.3rem, 17%, 5.9rem);
+  animation: landing-hero-bob 5.2s ease-in-out infinite;
+}
+.landing-hero-bulb {
+  right: 6%; top: 4%; width: clamp(3.1rem, 12%, 4.3rem);
+  animation: landing-hero-bob 4.4s ease-in-out -1.4s infinite;
+}
+.landing-hero-bulb .landing-hero-svg { filter: drop-shadow(0 0 22px rgba(251, 191, 36, 0.95)) drop-shadow(0 14px 16px rgba(69, 26, 3, 0.4)); animation: hero-book-bulb-glow 2.8s ease-in-out infinite alternate; }
+@keyframes hero-book-bulb-glow { from { filter: drop-shadow(0 0 10px rgba(251, 191, 36, 0.65)) drop-shadow(0 14px 16px rgba(69, 26, 3, 0.4)); } to { filter: drop-shadow(0 0 30px rgba(251, 191, 36, 1)) drop-shadow(0 14px 16px rgba(69, 26, 3, 0.4)); } }
+.landing-hero-globe {
+  right: 3.5%; bottom: 17%; width: clamp(3.7rem, 14.5%, 5rem);
+  animation: landing-hero-bob 6s ease-in-out -2.6s infinite;
+}
+@keyframes landing-hero-bob {
+  0%, 100% { transform: translateY(0) rotate(-2.5deg); }
+  50% { transform: translateY(-11px) rotate(2.5deg); }
+}
+
+/* ---------- 3D open book ---------- */
+.hero-book {
+  position: absolute; left: 50%; top: 44%; z-index: 20;
+  width: min(63%, 18.75rem); aspect-ratio: 1.42;
+  transform: translate(-50%, -50%);
+  perspective: 950px; pointer-events: none;
+}
+.hero-book-float { position: relative; width: 100%; height: 100%; animation: hero-book-floaty 4.6s ease-in-out infinite; will-change: transform; }
+@keyframes hero-book-floaty {
+  0%, 100% { transform: translateY(0) rotate(-0.6deg); }
+  50% { transform: translateY(-10px) rotate(0.6deg); }
+}
+.hero-book-3d {
+  position: relative; width: 100%; height: 100%;
+  transform: rotateX(15deg) rotateY(-7deg); transform-style: preserve-3d;
+}
+.hero-book-cover {
+  position: absolute; inset: -3.5% -2.5% -6%; border-radius: 0.9rem 0.9rem 1.15rem 1.15rem;
+  background: linear-gradient(150deg, #0f766e, #14532d 58%, #052e16);
+  box-shadow: inset 0 0 0 2px rgba(251, 191, 36, 0.65), inset 0 2px 3px rgba(255, 255, 255, 0.35), inset 0 -10px 18px rgba(0, 0, 0, 0.45), 0 30px 44px -18px rgba(69, 26, 3, 0.75);
+  transform: translateZ(-16px);
+}
+.hero-book-page {
+  position: absolute; top: 0; width: 50%; height: 100%;
+  display: flex; flex-direction: column; gap: 0.32rem;
+  padding: 7% 8% 6%; overflow: hidden;
+  background: linear-gradient(180deg, #fffdf5, #fef3c7 78%, #fde68a);
+  color: #451a03;
+}
+.hero-book-page-left {
+  left: 0; border-radius: 0.75rem 0.2rem 0.3rem 0.9rem; transform-origin: 100% 50%;
+  transform: rotateY(-17deg);
+  box-shadow: inset -22px 0 28px -14px rgba(146, 64, 14, 0.55), inset 3px 0 0 rgba(255, 255, 255, 0.8), inset 0 -6px 0 rgba(217, 119, 6, 0.28);
+}
+.hero-book-page-right {
+  right: 0; border-radius: 0.2rem 0.75rem 0.9rem 0.3rem; transform-origin: 0 50%;
+  transform: rotateY(17deg);
+  box-shadow: inset 22px 0 28px -14px rgba(146, 64, 14, 0.55), inset -3px 0 0 rgba(255, 255, 255, 0.8), inset 0 -6px 0 rgba(217, 119, 6, 0.28);
+}
+.hero-book-page-kicker { font-size: clamp(0.52rem, 1.7vw, 0.66rem); font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase; color: #b45309; white-space: nowrap; }
+.hero-book-page-title { font-family: "Sora", "Noto Sans Tamil", sans-serif; font-size: clamp(0.78rem, 3.2vw, 1.12rem); font-weight: 800; line-height: 1.15; color: #14532d; }
+.hero-book-lines {
+  display: block; flex: 1; min-height: 1.6rem; width: 92%;
+  background: repeating-linear-gradient(180deg, rgba(120, 83, 9, 0.34) 0 3px, transparent 3px 11px);
+  border-radius: 3px;
+}
+.hero-book-lines-right { background: repeating-linear-gradient(180deg, rgba(13, 148, 136, 0.36) 0 3px, transparent 3px 11px); }
+.hero-book-page-note { font-size: clamp(0.56rem, 2vw, 0.72rem); font-weight: 800; color: #92400e; white-space: nowrap; }
+.hero-book-marks { display: flex; gap: 0.32rem; width: 100%; }
+.hero-book-marks i {
+  display: inline-flex; align-items: center; justify-content: center; font-style: normal;
+  flex: 1 1 0; min-width: 0; height: 1.45rem; padding-inline: 0.1rem; border-radius: 999px;
+  font-size: 0.72rem; font-weight: 800; color: #451a03;
+  background: linear-gradient(150deg, #fde68a, #f59e0b);
+  box-shadow: 0 6px 12px -6px rgba(217, 119, 6, 0.9), inset 0 1px 2px rgba(255, 255, 255, 0.85);
+}
+.hero-book-leaf {
+  position: absolute; left: 50%; top: 1.5%; width: 48.5%; height: 97%; z-index: 3;
+  transform-origin: 0 50%; transform: rotateY(17deg); transform-style: preserve-3d;
+  animation: hero-book-page-flip 3.4s ease-in-out infinite alternate; will-change: transform;
+}
+@keyframes hero-book-page-flip {
+  0%, 22% { transform: rotateY(17deg); }
+  78%, 100% { transform: rotateY(166deg); }
+}
+.hero-book-leaf-face {
+  position: absolute; inset: 0; padding: 9% 10%;
+  backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  background: linear-gradient(180deg, #fffef9, #fef3c7);
+}
+.hero-book-leaf-front { border-radius: 0.15rem 0.7rem 0.85rem 0.25rem; box-shadow: inset 18px 0 24px -14px rgba(146, 64, 14, 0.6); }
+.hero-book-leaf-back { border-radius: 0.7rem 0.15rem 0.25rem 0.85rem; transform: rotateY(180deg); box-shadow: inset -18px 0 24px -14px rgba(146, 64, 14, 0.6); }
+.hero-book-lines-leaf { height: 100%; width: 100%; }
+.hero-book-spine {
+  position: absolute; left: 50%; top: -1%; width: 3.2%; height: 103%; z-index: 4;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, transparent, rgba(146, 64, 14, 0.5) 45%, rgba(69, 26, 3, 0.62) 55%, transparent);
+  border-radius: 999px; pointer-events: none;
+}
+.hero-book-ribbon {
+  position: absolute; left: 57%; bottom: -13%; width: 5.5%; height: 24%; z-index: 2;
+  background: linear-gradient(180deg, #f59e0b, #dc2626);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%);
+  box-shadow: 0 10px 16px -8px rgba(69, 26, 3, 0.7);
+  transform-origin: 50% 0; animation: hero-book-ribbon-sway 4.6s ease-in-out infinite alternate;
+}
+@keyframes hero-book-ribbon-sway { from { transform: rotate(-3deg); } to { transform: rotate(3.5deg); } }
+.hero-book-shadow {
+  position: absolute; left: 50%; bottom: -13%; width: 82%; height: 11%; z-index: -1;
+  transform: translateX(-50%); border-radius: 50%;
+  background: radial-gradient(50% 50% at 50% 50%, rgba(69, 26, 3, 0.55), transparent 70%);
+  filter: blur(5px);
+  animation: hero-book-shadow-pulse 4.6s ease-in-out infinite alternate;
+}
+@keyframes hero-book-shadow-pulse { from { transform: translateX(-50%) scale(1); opacity: 0.9; } to { transform: translateX(-50%) scale(0.88); opacity: 0.62; } }
+

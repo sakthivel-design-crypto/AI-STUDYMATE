@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { SectionScene } from './SectionScene';
+import { FormattedProse } from './FormattedProse';
 import {
   AlertCircle,
   Check,
@@ -38,7 +40,9 @@ import {
   requestYouTubeAnswers,
   requestYouTubeQuestions,
   requestYouTubeTranscript,
+  requestYouTubeVideoNotes,
   type YouTubeFallbackMeta,
+  type YouTubePreferredLang,
   type YouTubeTranscriptResponse,
 } from '../services/aiClient';
 import {
@@ -46,12 +50,14 @@ import {
   buildLocalFlowchart,
   buildLocalMindMap,
   buildLocalQuestions,
+  buildLocalYouTubeNotes,
   buildYouTubeEmbedUrl,
   buildYouTubeTimestampUrl,
   detectSpokenLanguage,
   formatTimestamp,
   isProceduralTranscript,
   MARK_OPTIONS,
+  parseManualTranscript,
   searchTranscriptSegments,
   validateYouTubeUrl,
 } from '../utils/youtubeUtils';
@@ -65,16 +71,24 @@ import {
 import { chunkPages, computeContentHash } from '../utils/pdfUtils';
 import { MindMapView } from './MindMapView';
 import { FlowchartView } from './FlowchartView';
-import { CrystalAsset, triggerWaterRipple } from './CrystalVisuals';
-import youtubeCrystalIcon from '../assets/images/icon_3d_youtube_learning_1798623656608.jpg';
+import {
+  ImportantQASection,
+  IMPORTANT_QA_KEY,
+  buildFlowchartFromImportantQA,
+  buildMindMapFromImportantQA,
+  parseStoredImportantQA,
+} from './ImportantQASection';
+import type { ImportantQASet } from '../utils/importantQA';
+import { decideVideoNotesFallback } from '../utils/youtubeFallback';
+import { triggerWaterRipple } from './Visual3D';
 
 type TabKey = 'video_transcript' | 'mindmap' | 'flowchart' | 'qa';
 
 const TABS: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { key: 'video_transcript', label: 'Video & Transcript', icon: Play },
+  { key: 'qa', label: 'Important Questions', icon: HelpCircle },
   { key: 'mindmap', label: 'Mind Map', icon: Network },
   { key: 'flowchart', label: 'Flowchart', icon: GitBranch },
-  { key: 'qa', label: 'Questions & Answers', icon: HelpCircle },
 ];
 
 interface ItemMeta {
@@ -106,6 +120,9 @@ export const YouTubeLearningView: React.FC = () => {
 
   const [urlInput, setUrlInput] = useState('');
   const [urlError, setUrlError] = useState('');
+  const [preferredLang, setPreferredLang] = useState<YouTubePreferredLang>('auto');
+  const [manualText, setManualText] = useState('');
+  const [showManualPaste, setShowManualPaste] = useState(false);
   const [processingStep, setProcessingStep] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState(false);
 
@@ -133,8 +150,19 @@ export const YouTubeLearningView: React.FC = () => {
   const [qaFilter, setQaFilter] = useState<'separated' | 'questions' | 'answers'>('separated');
   const [exportingAnswerNum, setExportingAnswerNum] = useState<number | null>(null);
   const [exportingCombinedQa, setExportingCombinedQa] = useState(false);
+  const [diagramSource, setDiagramSource] = useState<'qa' | 'transcript'>('qa');
+  // Important Q&A language: English by default, generated once. Deliberately
+  // NOT the global preferredLanguage — that flipping (profile hydration or
+  // a change elsewhere) used to auto-generate a second language set.
+  // Tamil/Simple English generate only when the student switches here.
+  const [importantQaLanguage, setImportantQaLanguage] = useState<LanguageOption>('english');
+  const mindMapSvgRef = useRef<SVGSVGElement | null>(null);
+  const flowchartSvgRef = useRef<SVGSVGElement | null>(null);
 
   const activeItemRef = useRef<YouTubeStudyItem | null>(null);
+  // One Process run at a time: a double submit (Enter + click) must not
+  // fire a second transcript/video-notes pair (quota discipline).
+  const processingRef = useRef(false);
   const saveLockRef = useRef<Promise<unknown>>(Promise.resolve());
   const playerAnchorRef = useRef<HTMLDivElement | null>(null);
 
@@ -161,7 +189,7 @@ export const YouTubeLearningView: React.FC = () => {
   useEffect(() => {
     const activeLabel = TABS.find((t) => t.key === tab)?.label || 'YouTube Learning';
     setBreadcrumbs([
-      { label: 'Welcome Showcase', onClick: () => setView('home') },
+      { label: 'Dashboard', onClick: () => setView('dashboard') },
       { label: 'YouTube Learning', onClick: () => setTab('video_transcript') },
       ...(activeItem ? [{ label: activeLabel }] : []),
     ]);
@@ -197,10 +225,33 @@ export const YouTubeLearningView: React.FC = () => {
     [activeItem]
   );
 
+  const storedNotes = useMemo<string>(
+    () => activeItem?.generatedNotes?.['__notes__']?.content || '',
+    [activeItem]
+  );
+
   const storedAnswers = useMemo<GeneratedAnswerItem[]>(
     () => safeParseJson<GeneratedAnswerItem[]>(activeItem?.generatedNotes?.['__answers__']?.content) || [],
     [activeItem]
   );
+
+  const storedImportantQA = useMemo<ImportantQASet | null>(
+    () => (activeItem ? parseStoredImportantQA(activeItem, importantQaLanguage) : null),
+    [activeItem, importantQaLanguage]
+  );
+
+  const qaMindMap = useMemo<MindMapData | null>(
+    () => (activeItem && storedImportantQA ? buildMindMapFromImportantQA(storedImportantQA, activeItem.title) : null),
+    [activeItem, storedImportantQA]
+  );
+
+  const qaFlowchart = useMemo<FlowchartData | null>(
+    () => (activeItem && storedImportantQA ? buildFlowchartFromImportantQA(storedImportantQA, activeItem.title) : null),
+    [activeItem, storedImportantQA]
+  );
+
+  const shownMindMap = diagramSource === 'qa' && qaMindMap ? qaMindMap : storedMindMap;
+  const shownFlowchart = diagramSource === 'qa' && qaFlowchart ? qaFlowchart : storedFlowchart;
 
   const filteredSegments = useMemo(
     () => (activeItem ? searchTranscriptSegments(activeItem.segments, searchQuery) : []),
@@ -420,8 +471,8 @@ export const YouTubeLearningView: React.FC = () => {
       // Firestore rules accept 'youtube_captions' or 'manual_paste'; exact extraction method is stored in __meta__.sourceMethod
       source: payload.source === 'youtube_captions' ? 'youtube_captions' : 'manual_paste',
       language: languageOption,
-      segments: payload.segments.slice(0, 400),
-      fullText: payload.fullText.slice(0, 120000),
+      segments: payload.segments.slice(0, 1600),
+      fullText: payload.fullText.slice(0, 160000),
       generatedNotes: {
         __meta__: {
           mode: '__meta__',
@@ -434,25 +485,86 @@ export const YouTubeLearningView: React.FC = () => {
       updatedAt: now,
     };
 
+    // Build local study material instantly so the transcript, notes, mind
+    // map, flowchart and Q&A are usable immediately — including when no
+    // Gemini key is configured on the server. AI generation then upgrades
+    // these in the background without blocking the user.
+    const localQuestions = buildLocalQuestions(
+      item.title,
+      item.segments,
+      6,
+      ['short_answer', 'conceptual', 'application'],
+      languageOption
+    );
+    const localEntries: Array<{ key: string; content: string; source: 'local_fallback' }> = [
+      { key: '__notes__', content: buildLocalYouTubeNotes(item.title, item.segments, 'detailed_notes'), source: 'local_fallback' },
+      { key: '__mindmap__', content: JSON.stringify(buildLocalMindMap(item.title, item.fullText)), source: 'local_fallback' },
+      { key: '__flowchart__', content: JSON.stringify(buildLocalFlowchart(item.title, item.fullText, 'process', languageOption)), source: 'local_fallback' },
+      { key: '__questions__', content: JSON.stringify(localQuestions), source: 'local_fallback' },
+      {
+        key: '__answers__',
+        content: JSON.stringify(buildLocalAnswers(localQuestions, item.segments, languageOption, selectedMarks)),
+        source: 'local_fallback',
+      },
+    ];
+    for (const entry of localEntries) {
+      item.generatedNotes[entry.key] = {
+        mode: entry.key,
+        content: entry.content,
+        source: entry.source,
+        createdAt: now,
+      };
+    }
+
     activeItemRef.current = item;
     await saveYouTubeItem(item);
     setActiveId(item.id);
     setPlayerStartSec(0);
     setPlayerAutoplay(false);
     setUnavailableMeta(null);
+    setShowManualPaste(false);
     setSearchQuery('');
     setTab('video_transcript');
 
-    setProcessingStep('Step 3/3: Building Mind Map, Flowchart & Questions & Answers...');
-    await Promise.allSettled([
+    // Background AI upgrade (fire-and-forget): each generator falls back to
+    // the same local material on failure, so nothing is lost without AI.
+    if (payload.source === 'ai_video_summary') return;
+    void Promise.allSettled([
       generateMindMapForItem(item, languageOption, languageLabel),
       generateFlowchartForItem(item, languageOption, languageLabel),
       generateQuestionsAndAnswers(item, languageOption, languageLabel, selectedMarks),
     ]);
   };
 
-  const handleProcessVideo = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleManualPaste = async () => {
+    const segments = parseManualTranscript(manualText);
+    if (segments.length === 0) {
+      notify('Paste some transcript text first (plain text, [MM:SS] lines, or SRT/VTT subtitles).', 'warning');
+      return;
+    }
+    const videoId = unavailableMeta?.videoId || validateYouTubeUrl(urlInput).videoId || 'manualVideo';
+    setIsProcessing(true);
+    try {
+      await finalizeLoadedTranscript({
+        videoId,
+        title: unavailableMeta?.title || 'Pasted Transcript',
+        author: unavailableMeta?.author || 'Manual paste',
+        thumbnailUrl: unavailableMeta?.thumbnailUrl,
+        segments,
+        fullText: segments.map((s) => s.text).join(' '),
+        source: 'manual_paste',
+      });
+      setManualText('');
+      notify('Transcript loaded! Notes, Mind Map, Flowchart & Q&A are ready.', 'success');
+    } finally {
+      setIsProcessing(false);
+      setProcessingStep('');
+    }
+  };
+
+  const handleProcessVideo = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (processingRef.current) return;
     setUrlError('');
     const check = validateYouTubeUrl(urlInput);
     if (!check.valid || !check.videoId) {
@@ -460,25 +572,78 @@ export const YouTubeLearningView: React.FC = () => {
       return;
     }
 
+    processingRef.current = true;
     setIsProcessing(true);
     setUnavailableMeta(null);
-    setProcessingStep('Step 1/3: Checking YouTube captions & accessible audio speech-to-text...');
+    setProcessingStep('Step 1/3: Captions check panren (manual & auto-generated)...');
     try {
-      const res = await requestYouTubeTranscript({ url: urlInput, preferredLang: 'auto' });
+      let res: YouTubeTranscriptResponse;
+      try {
+        res = await requestYouTubeTranscript({ url: urlInput, preferredLang });
+      } catch (captionErr) {
+        const code = captionErr instanceof AiServiceError ? captionErr.code : '';
+        const captionMeta = captionErr instanceof AiServiceError ? captionErr.meta : undefined;
+        // Captions disabled/blocked — AND unavailable-classified — all
+        // fall back to Gemini video notes automatically. A
+        // captions-disabled lecture can be classified VIDEO_UNAVAILABLE
+        // by the caption strategies (Vel's kTDj0_pNCII did exactly
+        // that), and oEmbed/noembed both 404 for it from server egress
+        // (region/datacenter), so probes are advisory only — Gemini is
+        // the final arbiter of truly private/deleted. Exactly one
+        // video-notes call per Process click; cached + deduped
+        // client- and server-side, failures negative-cached server-side
+        // when probes also said unavailable.
+        const fallback = decideVideoNotesFallback({
+          transcriptCode: code,
+          publicStatus: captionMeta?.publicStatus,
+          fallbackEligible: captionMeta?.fallbackEligible,
+        });
+        if (!fallback.eligible) throw captionErr;
+        setProcessingStep(
+          code === 'VIDEO_UNAVAILABLE'
+            ? 'Step 2/3: Captions kedaikala — AI video paathu notes create panren, konja neram aagum...'
+            : 'Step 2/3: Indha video ku captions illa — AI video paathu notes create panren, konja neram aagum...'
+        );
+        try {
+          res = await requestYouTubeVideoNotes({ url: urlInput, preferredLang });
+        } catch (notesErr) {
+          // Visible, honest combined error: what captions said + what
+          // the AI fallback said, keeping the best title/thumbnail meta.
+          const notesMeta = notesErr instanceof AiServiceError ? notesErr.meta : undefined;
+          const captionMsg = captionErr instanceof Error ? captionErr.message : '';
+          const notesMsg =
+            notesErr instanceof Error
+              ? notesErr.message
+              : 'AI video notes create panna mudiyala.';
+          throw new AiServiceError(
+            `Captions: ${captionMsg} AI video notes: ${notesMsg}`,
+            notesErr instanceof AiServiceError ? notesErr.code : 'AI_VIDEO_FAILED',
+            notesErr instanceof AiServiceError ? notesErr.status : 502,
+            { ...captionMeta, ...notesMeta, videoId: notesMeta?.videoId || captionMeta?.videoId }
+          );
+        }
+      }
       const methodLabel =
-        res.source === 'audio_transcription'
-          ? 'Audio Speech-to-Text'
-          : 'YouTube Captions';
+        res.source === 'ai_video_summary'
+          ? 'AI Video Notes (captions illa)'
+          : res.source === 'audio_transcription'
+            ? 'Audio Speech-to-Text'
+            : 'YouTube Captions';
       setProcessingStep(
-        `Step 2/3: Extracted ${res.languageLabel || 'spoken language'} via ${methodLabel} — preserving verbatim transcript...`
+        `Step 3/3: ${methodLabel} ready — notes, mind map & Q&A build panren...`
       );
       await finalizeLoadedTranscript(res);
-      notify('Video transcribed! Original Transcript, Mind Map, Flowchart & Q&A are ready.', 'success');
+      notify(
+        res.source === 'ai_video_summary'
+          ? 'AI video notes ready! Captions illadha video ku timestamped notes, Mind Map, Flowchart & Q&A ready.'
+          : 'Video transcribed! Original Transcript, Mind Map, Flowchart & Q&A are ready.',
+        'success'
+      );
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : 'This video could not be transcribed automatically.';
+          : 'Indha video process panna mudiyala. Retry pannunga illa transcript paste pannunga.';
       if (err instanceof AiServiceError && err.meta) {
         setUnavailableMeta({
           ...err.meta,
@@ -494,8 +659,10 @@ export const YouTubeLearningView: React.FC = () => {
         });
       }
       setTab('video_transcript');
-      notify('Could not transcribe this YouTube video automatically.', 'warning');
+      setShowManualPaste(true);
+      notify('Video process panna mudiyala — error paarunga, Retry illa manual paste pannunga.', 'warning');
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
       setProcessingStep('');
     }
@@ -621,52 +788,104 @@ export const YouTubeLearningView: React.FC = () => {
   const playerAuthor = unavailableMeta?.author || activeItem?.author || '';
 
   return (
-    <div className="space-y-6">
-      {/* Clean Liquid-Glass Header */}
-      <section className="liquid-glass rounded-3xl p-5 sm:p-6 flex items-center gap-4">
-        <CrystalAsset
-          src={youtubeCrystalIcon}
-          alt="YouTube Learning icon"
-          fallback={<Play className="w-7 h-7" />}
-          className="w-14 h-14 sm:w-16 sm:h-16 shrink-0"
-        />
+    <div className="space-y-6 min-w-0 max-w-full overflow-x-clip">
+      {/* Section banner header (rose YouTube theme) */}
+      <section className="section-banner card-3d rounded-3xl p-5 sm:p-6 flex items-center gap-4">
+        <SectionScene view="youtube" />
+        <span className="icon-tile-3d flex h-14 w-14 sm:h-16 sm:w-16 shrink-0 items-center justify-center rounded-[1.4rem] bg-white/20">
+          <Play className="h-7 w-7 fill-current text-white" aria-hidden="true" />
+        </span>
         <div className="min-w-0">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#0D78AD] dark:text-[#75CFF0]">
+          <p className="type-eyebrow text-white/85">
             YouTube Learning
           </p>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#123B56] dark:text-white leading-tight">
+          <h1 className="type-h1 font-display font-bold text-white leading-tight">
             YouTube Transcript, Visual Maps &amp; Mark-Based Q&amp;A
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
-            Paste any YouTube link to extract the verbatim original-language transcript, inspect Mind Maps and Flowcharts, and generate 1, 2, 5, 13, or 16-mark answers verified with Google sources.
+          <p className="type-body text-white/85 mt-1">
+            Paste any YouTube link — captions irundha transcript, captions illana AI video paathu timestamped notes. Mind Maps, Flowcharts, 1/2/5/16-mark Q&A ready aagum.
           </p>
         </div>
       </section>
 
       {/* Link-Only YouTube URL Input */}
-      <section className="rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 shadow-sm">
-        <form onSubmit={handleProcessVideo} className="flex flex-col sm:flex-row gap-2.5">
+      <section className="card-theme card-3d rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 shadow-sm min-w-0">
+        <label htmlFor="yt-url-input" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          YouTube link paste pannunga
+        </label>
+        <form onSubmit={handleProcessVideo} className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_auto] items-stretch gap-2.5 min-w-0">
           <input
+            id="yt-url-input"
             type="text"
+            inputMode="url"
+            autoCapitalize="off"
+            autoCorrect="off"
             value={urlInput}
             onChange={(e) => {
               setUrlInput(e.target.value);
               if (urlError) setUrlError('');
             }}
-            placeholder="Paste YouTube link (https://www.youtube.com/watch?v=..., youtu.be/..., or Shorts)..."
+            placeholder="Paste YouTube link (watch, youtu.be, or Shorts)..."
             aria-label="YouTube video URL"
-            className="flex-1 rounded-xl border border-[#B7E8F8] dark:border-slate-700 bg-white/95 dark:bg-slate-950 px-4 py-2.5 text-sm text-[#123B56] dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#36B9E8]"
+            className="flex-1 min-w-0 w-full min-h-[44px] rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 bg-white/95 dark:bg-slate-950 px-4 py-2.5 text-base sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[color:var(--accent)]"
           />
+          <select
+            value={preferredLang}
+            onChange={(e) => setPreferredLang(e.target.value as YouTubePreferredLang)}
+            aria-label="Preferred caption language"
+            className="w-full md:w-auto min-h-[44px] rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 bg-white/95 dark:bg-slate-950 px-3 py-2.5 text-base sm:text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[color:var(--accent)] cursor-pointer"
+          >
+            <option value="auto">Captions: Auto</option>
+            <option value="en">Captions: English</option>
+            <option value="ta">Captions: Tamil</option>
+            <option value="hi">Captions: Hindi</option>
+          </select>
           <button
             type="submit"
             disabled={isProcessing}
             onClick={triggerWaterRipple}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 whitespace-nowrap disabled:opacity-60 cursor-pointer"
+            className="inline-flex w-full md:w-auto min-h-[48px] items-center justify-center gap-2 rounded-xl btn-theme px-6 py-2.5 text-sm font-bold text-white whitespace-nowrap disabled:opacity-60 cursor-pointer"
           >
             {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             {isProcessing ? 'Processing...' : 'Process Video'}
           </button>
         </form>
+
+        <button
+          type="button"
+          onClick={() => setShowManualPaste((v) => !v)}
+          className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold theme-accent-text hover:underline cursor-pointer"
+          aria-expanded={showManualPaste}
+        >
+          {showManualPaste ? 'Hide manual transcript paste' : 'No captions? Paste a transcript manually'}
+        </button>
+
+        {showManualPaste && (
+          <div className="rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 bg-[color:var(--accent-soft)] dark:bg-slate-950 p-3.5 space-y-2.5 min-w-0">
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              On YouTube, open the video, tap <strong>… → Open transcript</strong>, copy the text and paste it
+              here. Plain text, <span className="font-mono">[MM:SS]</span> lines, and SRT/VTT subtitles all work.
+              Notes, mind map, flowchart and Q&amp;A are built from it instantly.
+            </p>
+            <textarea
+              value={manualText}
+              onChange={(e) => setManualText(e.target.value)}
+              rows={6}
+              aria-label="Paste transcript text"
+              placeholder="Paste transcript text here..."
+              className="w-full min-w-0 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[color:var(--accent)]"
+            />
+            <button
+              type="button"
+              disabled={isProcessing || manualText.trim().length === 0}
+              onClick={() => void handleManualPaste()}
+              className="inline-flex w-full sm:w-auto min-h-[44px] items-center justify-center gap-2 rounded-xl btn-theme px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
+              Use Pasted Transcript
+            </button>
+          </div>
+        )}
 
         {urlError && (
           <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-200">
@@ -676,9 +895,12 @@ export const YouTubeLearningView: React.FC = () => {
         )}
 
         {isProcessing && (
-          <div className="flex items-center gap-2.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-[#EDF9FF] dark:bg-[#0B283C] px-3.5 py-2.5 text-xs font-medium text-[#0D78AD] dark:text-[#75CFF0]">
+          <div role="status" aria-live="polite" className="flex items-center gap-2.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] px-3.5 py-2.5 text-xs font-medium theme-accent-text">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-            <span>{processingStep || 'Extracting spoken video content...'}</span>
+            <span className="flex-1">{processingStep || 'Video process panren...'}</span>
+            <span className="hidden sm:block h-1.5 w-28 overflow-hidden rounded-full bg-white/60 dark:bg-slate-800" aria-hidden="true">
+              <span className="block h-full w-1/2 animate-pulse rounded-full bg-[color:var(--accent)]" />
+            </span>
           </div>
         )}
 
@@ -694,8 +916,8 @@ export const YouTubeLearningView: React.FC = () => {
                   key={item.id}
                   className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-medium shrink-0 transition-colors ${
                     selected
-                      ? 'border-[#36B9E8] bg-[#DFF5FF] dark:bg-[#123B56] text-[#0D78AD] dark:text-[#75CFF0]'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[#123B56] dark:text-slate-200'
+                      ? 'border-[color:var(--accent)] bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] theme-accent-text'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 theme-accent-text dark:text-slate-200'
                   }`}
                 >
                   <button
@@ -717,7 +939,7 @@ export const YouTubeLearningView: React.FC = () => {
                       void deleteYouTubeItem(item.id);
                       if (activeId === item.id) setActiveId(null);
                     }}
-                    className="text-slate-400 hover:text-[#E63946] p-0.5 cursor-pointer"
+                    className="text-slate-400 hover:text-[#E63946] min-h-[44px] min-w-[44px] -my-2 -mr-2 inline-flex items-center justify-center cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" aria-hidden="true" />
                   </button>
@@ -748,10 +970,10 @@ export const YouTubeLearningView: React.FC = () => {
                   aria-selected={isSelected}
                   disabled={disabled}
                   onClick={() => setTab(t.key)}
-                  className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     isSelected
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'border border-white/90 dark:border-[#75CFF0]/25 bg-white/85 dark:bg-[#123B56]/65 text-[#123B56] dark:text-slate-200 hover:bg-[#DFF5FF] dark:hover:bg-[#184B6E]'
+                      ? 'btn-theme text-white shadow-md'
+                      : 'border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white/85 dark:bg-[color:var(--accent-soft)] theme-accent-text dark:text-slate-200 hover:bg-[color:var(--accent-soft)] dark:hover:bg-[color:var(--accent-soft)]'
                   }`}
                 >
                   <Icon className="w-4 h-4" aria-hidden="true" />
@@ -766,9 +988,9 @@ export const YouTubeLearningView: React.FC = () => {
             <div ref={playerAnchorRef} className="space-y-5">
               {/* Video Player Card */}
               <div className="grid lg:grid-cols-12 gap-5 items-start">
-                <div className="lg:col-span-7 rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
+                <div className="card-theme lg:col-span-7 rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
                   {playerVideoId ? (
-                    <div className="aspect-video w-full bg-[#082032]">
+                    <div className="aspect-video w-full bg-[#0B1020]">
                       <iframe
                         key={`${playerVideoId}_${playerStartSec}_${playerAutoplay}`}
                         src={buildYouTubeEmbedUrl(playerVideoId, playerStartSec, playerAutoplay)}
@@ -779,9 +1001,9 @@ export const YouTubeLearningView: React.FC = () => {
                       />
                     </div>
                   ) : (
-                    <div className="aspect-video w-full bg-gradient-to-br from-[#DFF5FF] to-[#B7E8F8]/50 dark:from-[#0C2B42] dark:to-[#123B56] flex flex-col items-center justify-center p-6 text-center">
-                      <Play className="w-10 h-10 text-[#0D78AD] dark:text-[#75CFF0] mb-2" aria-hidden="true" />
-                      <p className="text-sm font-bold text-[#123B56] dark:text-white">YouTube Video Player</p>
+                    <div className="aspect-video w-full bg-[color:var(--accent-soft)] flex flex-col items-center justify-center p-6 text-center">
+                      <Play className="w-10 h-10 theme-accent-text mb-2" aria-hidden="true" />
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">YouTube Video Player</p>
                       <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
                         Paste a valid YouTube video URL above to load the player.
                       </p>
@@ -790,23 +1012,25 @@ export const YouTubeLearningView: React.FC = () => {
                 </div>
 
                 {/* Video Metadata / Honest Extraction Status */}
-                <div className="lg:col-span-5 rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-5 space-y-3 shadow-sm">
+                <div className="card-theme card-3d lg:col-span-5 rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-5 space-y-3 shadow-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     {!unavailableMeta && detectedLangInfo && activeItem && (
-                      <span className="rounded-lg bg-[#DFF5FF] dark:bg-[#123B56] px-2.5 py-0.5 text-[11px] font-bold text-[#0D78AD] dark:text-[#75CFF0]">
+                      <span className="rounded-lg bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold theme-accent-text">
                         Language: {detectedLangInfo.languageLabel}
                       </span>
                     )}
                     {!unavailableMeta && activeItem && (
                       <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                        {itemMeta.sourceMethod === 'audio_transcription'
-                          ? 'Speech-to-Text'
-                          : 'YouTube Captions'}
+                        {itemMeta.sourceMethod === 'ai_video_summary'
+                          ? 'AI Video Notes (captions illa)'
+                          : itemMeta.sourceMethod === 'audio_transcription'
+                            ? 'Speech-to-Text'
+                            : 'YouTube Captions'}
                       </span>
                     )}
                   </div>
 
-                  <h2 className="font-display text-lg font-bold text-[#123B56] dark:text-white leading-snug">
+                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white leading-snug">
                     {playerTitle}
                   </h2>
 
@@ -820,7 +1044,7 @@ export const YouTubeLearningView: React.FC = () => {
                         href={buildYouTubeTimestampUrl(playerVideoId, playerStartSec)}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:underline"
+                        className="inline-flex items-center gap-1 font-semibold theme-accent-text hover:underline"
                       >
                         Open on YouTube <ExternalLink className="w-3 h-3" aria-hidden="true" />
                       </a>
@@ -836,17 +1060,40 @@ export const YouTubeLearningView: React.FC = () => {
                         <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
                         Video Could Not Be Transcribed
                       </p>
-                      <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+                      <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed break-words">
                         {unavailableMeta.reason}
                       </p>
+                      <div className="flex flex-wrap gap-2 pt-1.5">
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => void handleProcessVideo()}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                          Retry Extraction
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowManualPaste(true);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-400 dark:border-amber-500/50 bg-white/80 dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 cursor-pointer"
+                        >
+                          Paste Transcript Manually
+                        </button>
+                      </div>
                     </div>
                   ) : activeItem ? (
-                    <div className="rounded-xl border border-[#DFF5FF] dark:border-slate-800 bg-[#F8FCFF] dark:bg-[#0B283C]/65 p-3.5 text-xs text-slate-600 dark:text-slate-300 space-y-1">
-                      <p className="font-semibold text-[#123B56] dark:text-white">
-                        Original spoken content preserved ({activeItem.segments.length} segments)
+                    <div className="rounded-xl border border-[color:var(--accent)] dark:border-slate-800 bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] p-3.5 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        {itemMeta.sourceMethod === 'ai_video_summary'
+                          ? `AI video notes ready (${activeItem.segments.length} timestamped points) — idhu verbatim transcript illa`
+                          : `Original spoken content preserved (${activeItem.segments.length} segments)`}
                       </p>
                       <p>
-                        Click any timestamp in the transcript below to jump directly to that moment in the player.
+                        Click any timestamp below to jump directly to that moment in the player.
                       </p>
                     </div>
                   ) : null}
@@ -855,14 +1102,16 @@ export const YouTubeLearningView: React.FC = () => {
 
               {/* Dedicated Original Video Content Section */}
               {!unavailableMeta && activeItem && (
-                <div className="rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-sm">
+                <div className="card-theme card-3d rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4 shadow-sm min-w-0">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <h3 className="font-display text-lg font-bold text-[#123B56] dark:text-white">
-                        Original Video Content
+                      <h3 className="font-display type-h3 font-bold text-slate-900 dark:text-white">
+                        {itemMeta.sourceMethod === 'ai_video_summary' ? 'AI Video Notes (Timestamped)' : 'Original Video Content'}
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Complete verbatim transcript in {detectedLangInfo?.languageLabel || 'original spoken language'} — never summarized or rewritten.
+                        {itemMeta.sourceMethod === 'ai_video_summary'
+                          ? 'Captions illadhadhala AI video paathu create panna notes — mukkiyamana points ellame timestamp oda.'
+                          : `Complete verbatim transcript in ${detectedLangInfo?.languageLabel || 'original spoken language'} — never summarized or rewritten.`}
                       </p>
                     </div>
 
@@ -871,7 +1120,7 @@ export const YouTubeLearningView: React.FC = () => {
                         type="button"
                         disabled={exportingPdf}
                         onClick={handleDownloadTranscriptPdf}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 rounded-xl btn-theme px-3.5 py-2 min-h-[44px] text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-60"
                       >
                         {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
                         Download Transcript PDF
@@ -886,7 +1135,7 @@ export const YouTubeLearningView: React.FC = () => {
                             languageLabel: detectedLangInfo?.languageLabel,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/70 px-3 py-2 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-3 py-2 min-h-[44px] text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
                         Download TXT
@@ -894,7 +1143,7 @@ export const YouTubeLearningView: React.FC = () => {
                       <button
                         type="button"
                         onClick={handleCopyTranscript}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/70 px-3 py-2 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-3 py-2 min-h-[44px] text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer"
                       >
                         {copiedTranscript ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                         Copy Transcript
@@ -903,7 +1152,7 @@ export const YouTubeLearningView: React.FC = () => {
                         type="button"
                         disabled={savingDoc}
                         onClick={handleSaveToDocuments}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/70 px-3 py-2 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] whitespace-nowrap cursor-pointer disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-3 py-2 min-h-[44px] text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer disabled:opacity-60"
                       >
                         {savingDoc ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderPlus className="w-3.5 h-3.5" />}
                         Save to My Documents
@@ -919,16 +1168,16 @@ export const YouTubeLearningView: React.FC = () => {
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Search words in original transcript..."
-                        className="w-full rounded-xl border border-[#B7E8F8] dark:border-slate-700 bg-white/95 dark:bg-slate-950 pl-9 pr-3 py-2 text-xs sm:text-sm text-[#123B56] dark:text-white"
+                        className="w-full min-h-[44px] rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 bg-white/95 dark:bg-slate-950 pl-9 pr-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white"
                       />
                     </div>
-                    <div className="inline-flex rounded-xl border border-[#B7E8F8] dark:border-slate-700 p-0.5 bg-[#F8FCFF] dark:bg-slate-950">
+                    <div className="inline-flex rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 p-0.5 bg-[color:var(--accent-soft)] dark:bg-slate-950">
                       <button
                         type="button"
                         onClick={() => setTranscriptViewMode('timestamps')}
-                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        className={`rounded-lg px-3 py-1.5 min-h-[44px] text-xs font-semibold cursor-pointer ${
                           transcriptViewMode === 'timestamps'
-                            ? 'bg-blue-600 text-white'
+                            ? 'btn-theme text-white'
                             : 'text-slate-600 dark:text-slate-300'
                         }`}
                       >
@@ -937,9 +1186,9 @@ export const YouTubeLearningView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setTranscriptViewMode('plain')}
-                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        className={`rounded-lg px-3 py-1.5 min-h-[44px] text-xs font-semibold cursor-pointer ${
                           transcriptViewMode === 'plain'
-                            ? 'bg-blue-600 text-white'
+                            ? 'btn-theme text-white'
                             : 'text-slate-600 dark:text-slate-300'
                         }`}
                       >
@@ -954,26 +1203,26 @@ export const YouTubeLearningView: React.FC = () => {
                       aria-label="Original transcript text"
                       rows={16}
                       value={plainTranscriptText}
-                      className="w-full rounded-xl border border-[#DFF5FF] dark:border-slate-800 bg-[#F8FCFF] dark:bg-slate-950 p-4 text-sm leading-7 text-[#123B56] dark:text-[#EDF8FE] focus:outline-none"
+                      className="w-full min-w-0 rounded-xl border border-[color:var(--accent)] dark:border-slate-800 bg-[color:var(--accent-soft)] dark:bg-slate-950 p-4 text-base sm:text-sm leading-7 text-slate-900 dark:text-slate-100 focus:outline-none"
                     />
                   ) : (
                     <div className="max-h-[520px] overflow-y-auto space-y-2 pr-1">
                       {filteredSegments.map((seg, idx) => (
                         <div
                           key={`${seg.startSec}_${idx}`}
-                          className="flex items-start gap-3 rounded-xl border border-[#DFF5FF] dark:border-slate-800 bg-[#F8FCFF]/90 dark:bg-[#0B283C]/65 p-3"
+                          className="flex items-start gap-3 rounded-xl border border-[color:var(--accent)] dark:border-slate-800 bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] p-3 min-w-0"
                         >
                           <button
                             type="button"
                             onClick={() => handleJumpToTimestamp(seg.startSec)}
                             title="Play from this timestamp"
-                            className="font-mono text-[11px] font-bold tabular-nums text-[#0D78AD] dark:text-[#75CFF0] bg-[#DFF5FF] dark:bg-[#123B56] px-2.5 py-1 rounded-lg shrink-0 hover:bg-[#B7E8F8] cursor-pointer"
+                            className="font-mono text-[11px] font-bold tabular-nums theme-accent-text bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] px-2.5 min-h-[44px] inline-flex items-center rounded-lg shrink-0 hover:bg-[color:var(--accent-soft)] cursor-pointer"
                           >
                             {formatTimestamp(seg.startSec)}
                           </button>
-                          <p className="text-sm leading-relaxed text-[#123B56] dark:text-[#EDF8FE]">
+                          <p className="text-sm leading-relaxed text-slate-900 dark:text-slate-100 min-w-0 break-words">
                             {seg.speaker && (
-                              <span className="font-bold text-[#0A618D] dark:text-[#75CFF0] mr-1.5">
+                              <span className="font-bold theme-accent-text mr-1.5">
                                 {seg.speaker}:
                               </span>
                             )}
@@ -991,38 +1240,86 @@ export const YouTubeLearningView: React.FC = () => {
             </div>
           )}
 
+          {tab === 'video_transcript' && !unavailableMeta && activeItem && storedNotes && (
+            <div className="card-theme card-3d rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-2 shadow-sm min-w-0">
+              <h3 className="font-display text-base sm:type-h3 font-bold text-slate-900 dark:text-white">
+                Study Notes
+              </h3>
+              <div className="max-h-[420px] overflow-y-auto pr-1">
+                <FormattedProse content={storedNotes} />
+              </div>
+            </div>
+          )}
+
+          {tab === 'video_transcript' && !unavailableMeta && activeItem && (
+            <button
+              type="button"
+              onClick={() => setTab('qa')}
+              className="section-banner card-3d flex w-full min-h-[44px] items-center gap-3 rounded-3xl p-4 text-left cursor-pointer"
+            >
+              <span className="icon-tile-3d flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/20">
+                <HelpCircle className="h-5 w-5 text-white" aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-display text-base font-bold text-white">
+                  {importantQaLanguage === 'tamil' ? 'முக்கியமான கேள்விகள்' : 'Important Questions'}
+                </span>
+                <span className="block text-xs text-white/85">
+                  {importantQaLanguage === 'tamil'
+                    ? '1 / 2 / 5 / 16 மதிப்பெண் கேள்வி–விடைகள் · PDF பதிவிறக்கம்'
+                    : '1 / 2 / 5 / 16-mark questions & answers · English / தமிழ் · PDF download'}
+                </span>
+              </span>
+              <span className="shrink-0 rounded-xl bg-white/20 px-3 py-2 text-xs font-bold text-white">
+                {importantQaLanguage === 'tamil' ? 'திற' : 'Open'}
+              </span>
+            </button>
+          )}
+
           {/* 2. MIND MAP TAB */}
           {tab === 'mindmap' && activeItem && (
-            <div className="rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-sm">
+            <div className="card-theme card-3d rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4 shadow-sm min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="font-display text-lg font-bold text-[#123B56] dark:text-white">
+                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                     Mind Map
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Main topic, branches, subtopics, definitions &amp; examples extracted from the video ({detectedLangInfo?.languageLabel || 'Original Language'}).
                   </p>
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                {qaMindMap && (
+                  <div className="inline-flex rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-slate-950 p-1" role="group" aria-label="Mind map source">
+                    {([['qa', 'From Important Q&A'], ['transcript', 'From Transcript']] as const).map(([src, label]) => (
+                      <button key={src} type="button" aria-pressed={diagramSource === src} onClick={() => setDiagramSource(src)}
+                        className={`min-h-[44px] rounded-lg px-3 py-1.5 text-[11px] font-bold cursor-pointer ${diagramSource === src ? 'btn-theme text-white' : 'text-slate-700 dark:text-slate-200'}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   disabled={mmLoading}
                   onClick={() =>
                     generateMindMapForItem(activeItem, activeItem.language, detectedLangInfo?.languageLabel)
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/70 px-3.5 py-2 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-3.5 py-2 min-h-[44px] text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer disabled:opacity-60"
                 >
                   {mmLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                   {storedMindMap ? 'Regenerate' : 'Generate Mind Map'}
                 </button>
+                </div>
               </div>
 
-              {mmLoading ? (
+              {mmLoading && !shownMindMap ? (
                 <div className="py-14 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#0D78AD]" />
+                  <Loader2 className="w-6 h-6 animate-spin theme-accent-text" />
                   <span>Building Mind Map from transcript...</span>
                 </div>
-              ) : storedMindMap ? (
-                <MindMapView data={storedMindMap} />
+              ) : shownMindMap ? (
+                <div className="overflow-x-auto max-w-full min-w-0"><MindMapView data={shownMindMap} svgRef={mindMapSvgRef} svgId="youtube-mindmap-svg" /></div>
               ) : (
                 <p className="text-sm text-slate-500 py-8 text-center">
                   Click Generate Mind Map to build a visual concept tree from this video.
@@ -1033,48 +1330,60 @@ export const YouTubeLearningView: React.FC = () => {
 
           {/* 3. FLOWCHART TAB */}
           {tab === 'flowchart' && activeItem && (
-            <div className="rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-sm">
+            <div className="card-theme card-3d rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4 shadow-sm min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="font-display text-lg font-bold text-[#123B56] dark:text-white">
+                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                     Flowchart
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Start, Process, Decision, and End flow built strictly from sequential video steps.
                   </p>
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                {qaFlowchart && (
+                  <div className="inline-flex rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-slate-950 p-1" role="group" aria-label="Flowchart source">
+                    {([['qa', 'From Important Q&A'], ['transcript', 'From Transcript']] as const).map(([src, label]) => (
+                      <button key={src} type="button" aria-pressed={diagramSource === src} onClick={() => setDiagramSource(src)}
+                        className={`min-h-[44px] rounded-lg px-3 py-1.5 text-[11px] font-bold cursor-pointer ${diagramSource === src ? 'btn-theme text-white' : 'text-slate-700 dark:text-slate-200'}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   disabled={fcLoading}
                   onClick={() =>
                     generateFlowchartForItem(activeItem, activeItem.language, detectedLangInfo?.languageLabel)
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/70 px-3.5 py-2 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-3.5 py-2 min-h-[44px] text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer disabled:opacity-60"
                 >
                   {fcLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                   {storedFlowchart ? 'Regenerate' : 'Generate Flowchart'}
                 </button>
+                </div>
               </div>
 
-              {fcLoading ? (
+              {fcLoading && !shownFlowchart ? (
                 <div className="py-14 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#0D78AD]" />
+                  <Loader2 className="w-6 h-6 animate-spin theme-accent-text" />
                   <span>Analyzing transcript for process steps...</span>
                 </div>
-              ) : storedFlowchart ? (
-                storedFlowchart.isProcedural === false || storedFlowchart.nodes.length === 0 ? (
-                  <div className="rounded-2xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-[#EDF9FF]/75 dark:bg-[#0B283C]/70 p-6 text-center space-y-2">
-                    <GitBranch className="w-8 h-8 mx-auto text-[#0D78AD] dark:text-[#75CFF0]" aria-hidden="true" />
-                    <h3 className="font-display text-base font-bold text-[#123B56] dark:text-white">
+              ) : shownFlowchart ? (
+                shownFlowchart.isProcedural === false || shownFlowchart.nodes.length === 0 ? (
+                  <div className="rounded-2xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] p-6 text-center space-y-2">
+                    <GitBranch className="w-8 h-8 mx-auto theme-accent-text" aria-hidden="true" />
+                    <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
                       No Process or Workflow Detected
                     </h3>
                     <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-xl mx-auto leading-relaxed">
-                      {storedFlowchart.notProceduralReason ||
+                      {shownFlowchart.notProceduralReason ||
                         'This video transcript does not explain a step-by-step process or workflow, so a flowchart is not generated. Use Mind Map and Questions & Answers to study this topic.'}
                     </p>
                   </div>
                 ) : (
-                  <FlowchartView data={storedFlowchart} />
+                  <div className="overflow-x-auto max-w-full min-w-0"><FlowchartView data={shownFlowchart} svgRef={flowchartSvgRef} svgId="youtube-flowchart-svg" /></div>
                 )
               ) : (
                 <p className="text-sm text-slate-500 py-8 text-center">
@@ -1084,12 +1393,36 @@ export const YouTubeLearningView: React.FC = () => {
             </div>
           )}
 
-          {/* 4. QUESTIONS & ANSWERS TAB (MARK-BASED + GOOGLE-VERIFIED) */}
+          {/* 4. IMPORTANT QUESTIONS TAB (1/2/5/16 MARKS) */}
           {tab === 'qa' && activeItem && (
-            <div className="rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-5 space-y-5 shadow-sm">
+            <div className="card-theme card-3d rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-5 shadow-sm min-w-0">
+              <ImportantQASection
+                item={activeItem}
+                notes={storedNotes}
+                language={importantQaLanguage}
+                onLanguageChange={setImportantQaLanguage}
+                onSeek={handleJumpToTimestamp}
+                notify={notify}
+                onPersist={async (qaSet, itemId) => {
+                  const base = activeItemRef.current?.id === itemId ? activeItemRef.current : activeItem;
+                  if (base.id !== itemId) return;
+                  await mergeAndSaveNotes(base, [
+                    {
+                      key: IMPORTANT_QA_KEY(qaSet.language),
+                      content: JSON.stringify(qaSet),
+                      source: qaSet.source === 'ai' ? 'ai' : 'local_fallback',
+                    },
+                  ]);
+                }}
+              />
+              <details className="rounded-2xl border border-rose-100 dark:border-rose-500/20 bg-rose-50/40 dark:bg-slate-950/40 p-3.5 sm:p-4">
+                <summary className="min-h-[44px] cursor-pointer font-display text-sm font-bold text-slate-900 dark:text-white">
+                  More: Google-Verified Answers
+                </summary>
+                <div className="space-y-5 pt-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-lg font-bold text-[#123B56] dark:text-white">
+                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                     Questions &amp; Google-Verified Answers
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1102,7 +1435,7 @@ export const YouTubeLearningView: React.FC = () => {
                     type="button"
                     disabled={qaLoading || exportingCombinedQa || storedQuestions.length === 0}
                     onClick={handleDownloadCombinedQaPdf}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-xl btn-theme px-3.5 py-2 min-h-[44px] text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-50"
                   >
                     {exportingCombinedQa ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
                     Download Q&amp;A PDF
@@ -1111,7 +1444,7 @@ export const YouTubeLearningView: React.FC = () => {
                     type="button"
                     disabled={qaLoading || storedQuestions.length === 0}
                     onClick={() => exportQATxt(activeItem.title, storedQuestions, storedAnswers)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/70 px-3 py-2 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-3 py-2 min-h-[44px] text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
                     Download TXT
@@ -1127,7 +1460,7 @@ export const YouTubeLearningView: React.FC = () => {
                         selectedMarks
                       )
                     }
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/70 px-3 py-2 text-xs font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-3 py-2 min-h-[44px] text-xs font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] whitespace-nowrap cursor-pointer disabled:opacity-60"
                   >
                     {qaLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                     Regenerate Q&amp;A
@@ -1136,10 +1469,10 @@ export const YouTubeLearningView: React.FC = () => {
               </div>
 
               {/* Mark Selector Bar (1, 2, 5, 13, 16 Marks) */}
-              <div className="rounded-2xl border border-[#DFF5FF] dark:border-slate-800 bg-[#F8FCFF] dark:bg-[#0B283C]/65 p-3.5 space-y-2.5">
+              <div className="rounded-2xl border border-[color:var(--accent)] dark:border-slate-800 bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="text-xs font-bold text-[#123B56] dark:text-white">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
                       Select Exam Mark Depth
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1150,7 +1483,7 @@ export const YouTubeLearningView: React.FC = () => {
                     type="button"
                     disabled={qaLoading || answeringQuestionNum !== null || storedQuestions.length === 0}
                     onClick={() => generateAnswersForMarks(activeItem, storedQuestions, selectedMarks)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-xl btn-theme px-3.5 py-2 min-h-[44px] text-xs font-semibold text-white whitespace-nowrap cursor-pointer disabled:opacity-50"
                   >
                     {qaLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
                     Generate {selectedMarks}-Mark Answers
@@ -1166,10 +1499,10 @@ export const YouTubeLearningView: React.FC = () => {
                         type="button"
                         onClick={() => setSelectedMarks(opt.marks)}
                         aria-pressed={active}
-                        className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`rounded-xl px-3.5 py-1.5 min-h-[44px] inline-flex items-center text-xs font-semibold transition-colors cursor-pointer ${
                           active
-                            ? 'bg-blue-600 text-white shadow-sm'
-                            : 'border border-[#B7E8F8] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#123B56] dark:text-slate-200 hover:bg-[#DFF5FF] dark:hover:bg-[#123B56]'
+                            ? 'btn-theme text-white shadow-sm'
+                            : 'border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 bg-white dark:bg-slate-900 theme-accent-text dark:text-slate-200 hover:bg-[color:var(--accent-soft)] dark:'
                         }`}
                       >
                         {opt.label}
@@ -1180,7 +1513,7 @@ export const YouTubeLearningView: React.FC = () => {
               </div>
 
               {/* Clean View Filter */}
-              <div className="inline-flex rounded-xl border border-[#B7E8F8] dark:border-slate-700 p-0.5 bg-[#F8FCFF] dark:bg-slate-950">
+              <div className="inline-flex rounded-xl border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 p-0.5 bg-[color:var(--accent-soft)] dark:bg-slate-950">
                 {(
                   [
                     { id: 'separated', label: 'Separated View' },
@@ -1192,9 +1525,9 @@ export const YouTubeLearningView: React.FC = () => {
                     key={opt.id}
                     type="button"
                     onClick={() => setQaFilter(opt.id)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                    className={`rounded-lg px-3 py-1.5 min-h-[44px] text-xs font-semibold cursor-pointer ${
                       qaFilter === opt.id
-                        ? 'bg-blue-600 text-white'
+                        ? 'btn-theme text-white'
                         : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
@@ -1203,9 +1536,9 @@ export const YouTubeLearningView: React.FC = () => {
                 ))}
               </div>
 
-              {qaLoading ? (
+              {qaLoading && storedQuestions.length === 0 ? (
                 <div className="py-14 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#0D78AD]" />
+                  <Loader2 className="w-6 h-6 animate-spin theme-accent-text" />
                   <span>Generating {selectedMarks}-mark exam answers &amp; checking Google references...</span>
                 </div>
               ) : storedQuestions.length === 0 ? (
@@ -1213,22 +1546,22 @@ export const YouTubeLearningView: React.FC = () => {
                   No questions generated yet. Click Regenerate Q&amp;A to build questions from the transcript.
                 </p>
               ) : (
-                <div className={`grid gap-6 ${qaFilter === 'separated' ? 'lg:grid-cols-2' : 'grid-cols-1'}`}>
+                <div className={`grid gap-6 min-w-0 ${qaFilter === 'separated' ? 'lg:grid-cols-2' : 'grid-cols-1'}`}>
                   {/* QUESTIONS LIST */}
                   {(qaFilter === 'separated' || qaFilter === 'questions') && (
                     <div className="space-y-3">
-                      <h3 className="font-display text-sm font-bold uppercase tracking-wider text-[#0D78AD] dark:text-[#75CFF0]">
+                      <h3 className="font-display text-sm font-bold uppercase tracking-wider theme-accent-text">
                         Questions
                       </h3>
                       <div className="space-y-3">
                         {storedQuestions.map((q) => (
                           <div
                             key={`q_${q.number}`}
-                            className="rounded-xl border border-[#DFF5FF] dark:border-slate-800 bg-[#F8FCFF]/90 dark:bg-[#0B283C]/65 p-4 space-y-2.5"
+                            className="rounded-xl border border-[color:var(--accent)] dark:border-slate-800 bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] p-4 space-y-2.5"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
-                                <span className="rounded-md bg-[#DFF5FF] dark:bg-[#123B56] px-2 py-0.5 text-[#0D78AD] dark:text-[#75CFF0]">
+                                <span className="rounded-md bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] px-2 py-0.5 theme-accent-text">
                                   Q{q.number}
                                 </span>
                                 {q.topic && (
@@ -1238,7 +1571,7 @@ export const YouTubeLearningView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => handleJumpToTimestamp(q.timestampSec!)}
-                                    className="font-mono text-[#0D78AD] dark:text-[#75CFF0] hover:underline cursor-pointer"
+                                    className="font-mono theme-accent-text hover:underline cursor-pointer"
                                   >
                                     [{formatTimestamp(q.timestampSec)}]
                                   </button>
@@ -1250,7 +1583,7 @@ export const YouTubeLearningView: React.FC = () => {
                                 onClick={() =>
                                   generateAnswersForMarks(activeItem, storedQuestions, selectedMarks, q)
                                 }
-                                className="inline-flex items-center gap-1 rounded-lg border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56] px-2.5 py-1 text-[11px] font-semibold text-[#0D78AD] dark:text-[#75CFF0] hover:bg-[#DFF5FF] cursor-pointer disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-lg border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-2.5 py-1 min-h-[44px] text-[11px] font-semibold theme-accent-text hover:bg-[color:var(--accent-soft)] cursor-pointer disabled:opacity-50"
                               >
                                 {answeringQuestionNum === q.number ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -1260,7 +1593,7 @@ export const YouTubeLearningView: React.FC = () => {
                                 {selectedMarks}M Answer
                               </button>
                             </div>
-                            <p className="text-sm font-semibold text-[#123B56] dark:text-white leading-relaxed">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white leading-relaxed">
                               {q.prompt}
                             </p>
                             {q.options && q.options.length > 0 && (
@@ -1340,7 +1673,7 @@ export const YouTubeLearningView: React.FC = () => {
                                   type="button"
                                   disabled={exportingAnswerNum !== null}
                                   onClick={() => void handleDownloadSingleAnswerPdf(linkedQ, a)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 dark:border-emerald-600/40 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 dark:border-emerald-600/40 bg-white dark:bg-slate-900 px-2.5 py-1 min-h-[44px] text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer disabled:opacity-50"
                                 >
                                   {exportingAnswerNum === a.number ? (
                                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -1355,48 +1688,46 @@ export const YouTubeLearningView: React.FC = () => {
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                                   Structured Exam Answer
                                 </span>
-                                <p className="text-sm font-medium text-[#123B56] dark:text-[#EDF8FE] leading-relaxed whitespace-pre-line">
-                                  {a.answer}
-                                </p>
+                                <FormattedProse content={a.answer} />
                               </div>
 
                               {a.explanation && (
-                                <div className="rounded-lg bg-white/85 dark:bg-slate-900/70 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                                  <span className="font-bold text-[#0D78AD] dark:text-[#75CFF0] mr-1">
+                                <div className="rounded-lg bg-white/85 dark:bg-slate-900/70 px-3 py-2">
+                                  <p className="font-bold theme-accent-text text-xs mb-1">
                                     Simple Step-by-Step Explanation:
-                                  </span>
-                                  {a.explanation}
+                                  </p>
+                                  <FormattedProse content={a.explanation} compact />
                                 </div>
                               )}
 
                               {(a.videoBasis || a.verifiedAdditions || a.corrections) && (
                                 <div className="grid gap-2 text-xs">
                                   {a.videoBasis && (
-                                    <div className="rounded-lg border border-[#DFF5FF] dark:border-slate-800 bg-white/80 dark:bg-slate-900/50 px-3 py-2 text-slate-600 dark:text-slate-300">
-                                      <span className="font-bold text-[#123B56] dark:text-white mr-1">
+                                    <div className="rounded-lg border border-[color:var(--accent)] dark:border-slate-800 bg-white/80 dark:bg-slate-900/50 px-3 py-2 text-slate-600 dark:text-slate-300">
+                                      <span className="font-bold text-slate-900 dark:text-white mr-1">
                                         What the Video Says:
                                       </span>
-                                      {a.videoBasis}
+                                      <FormattedProse content={a.videoBasis} compact className="mt-1" />
                                     </div>
                                   )}
                                   {a.verifiedAdditions && (
                                     <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/50 bg-white/80 dark:bg-slate-900/50 px-3 py-2 text-emerald-900 dark:text-emerald-200">
                                       <span className="font-bold mr-1">Verified Additions:</span>
-                                      {a.verifiedAdditions}
+                                      <FormattedProse content={a.verifiedAdditions} compact className="mt-1" />
                                     </div>
                                   )}
                                   {a.corrections && (
                                     <div className="rounded-lg border border-amber-200 dark:border-amber-700/50 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-amber-900 dark:text-amber-200">
                                       <span className="font-bold mr-1">Corrections / Clarifications:</span>
-                                      {a.corrections}
+                                      <FormattedProse content={a.corrections} compact className="mt-1" />
                                     </div>
                                   )}
                                 </div>
                               )}
 
                               {a.diagramOrComparison && (
-                                <div className="rounded-lg border border-[#B7E8F8] dark:border-slate-700 bg-slate-950/95 text-sky-100 p-3 text-xs font-mono whitespace-pre-wrap overflow-x-auto">
-                                  <p className="text-[10px] font-sans font-bold uppercase tracking-wider text-sky-300 mb-1">
+                                <div className="rounded-lg border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-slate-700 bg-slate-950/95 text-rose-100 p-3 text-xs font-mono whitespace-pre-wrap overflow-x-auto">
+                                  <p className="text-[10px] font-sans font-bold uppercase tracking-wider text-rose-300 mb-1">
                                     Diagram / Comparison
                                   </p>
                                   {a.diagramOrComparison}
@@ -1416,7 +1747,7 @@ export const YouTubeLearningView: React.FC = () => {
                                           href={ref.url}
                                           target="_blank"
                                           rel="noreferrer"
-                                          className="inline-flex items-center gap-1 text-[#0D78AD] dark:text-[#75CFF0] hover:underline break-all"
+                                          className="inline-flex items-center gap-1 theme-accent-text hover:underline break-all"
                                         >
                                           {ref.title}
                                           <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -1439,7 +1770,7 @@ export const YouTubeLearningView: React.FC = () => {
                                   {a.keywords.map((kw, idx) => (
                                     <span
                                       key={idx}
-                                      className="rounded-md border border-[#B7E8F8] dark:border-[#75CFF0]/30 bg-white dark:bg-[#123B56]/60 px-2 py-0.5 text-[11px] font-medium text-[#0D78AD] dark:text-[#75CFF0]"
+                                      className="rounded-md border border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-[color:var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium theme-accent-text"
                                     >
                                       {kw}
                                     </span>
@@ -1454,17 +1785,19 @@ export const YouTubeLearningView: React.FC = () => {
                   )}
                 </div>
               )}
+                </div>
+              </details>
             </div>
           )}
         </section>
       ) : (
         /* Clean Link-Only Empty State */
-        <section className="rounded-2xl border border-white/90 dark:border-[#75CFF0]/25 bg-white dark:bg-slate-900 p-8 sm:p-10 text-center space-y-3 shadow-sm">
-          <div className="mx-auto w-14 h-14 rounded-2xl glass-droplet flex items-center justify-center text-[#0D78AD] dark:text-[#75CFF0]">
+        <section className="card-theme card-3d rounded-2xl border border-white/90 dark:border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-white dark:bg-slate-900 p-8 sm:p-10 text-center space-y-3 shadow-sm">
+          <div className="mx-auto w-14 h-14 rounded-2xl glass-droplet flex items-center justify-center theme-accent-text">
             <Play className="w-6 h-6" aria-hidden="true" />
           </div>
           <div className="space-y-1.5 max-w-lg mx-auto">
-            <h2 className="font-display text-lg font-bold text-[#123B56] dark:text-white">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Paste any YouTube video link to start learning
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">

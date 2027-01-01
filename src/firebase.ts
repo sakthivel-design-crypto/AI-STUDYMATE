@@ -1,6 +1,18 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
@@ -8,7 +20,14 @@ export const db = (() => {
   try {
     return initializeFirestore(
       app,
-      { experimentalForceLongPolling: true },
+      {
+        experimentalForceLongPolling: true,
+        // IndexedDB cache: signed-in data + queued writes survive refresh,
+        // app close and offline periods; syncs when back online.
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
@@ -16,7 +35,21 @@ export const db = (() => {
   }
 })();
 export const auth = getAuth(app);
+
+/**
+ * Keep the session in local storage so sign-in survives the full-page
+ * Google redirect round-trip and PWA restarts. Sign-in code awaits this
+ * promise before calling any sign-in method (setPersistence must complete
+ * before sign-in starts). Failures (e.g. storage blocked in a webview)
+ * are swallowed so sign-in can still be attempted with the default.
+ */
+export const authPersistenceReady: Promise<void> = setPersistence(
+  auth,
+  browserLocalPersistence
+).catch(() => undefined);
+
 export const googleProvider = new GoogleAuthProvider();
+// Always show the Google account chooser so users can pick/switch accounts.
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {

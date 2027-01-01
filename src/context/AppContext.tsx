@@ -2,15 +2,17 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   createUserWithEmailAndPassword,
   deleteUser,
+  getRedirectResult,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { auth, googleProvider, testFirestoreConnection } from '../firebase';
+import { auth, authPersistenceReady, googleProvider, testFirestoreConnection } from '../firebase';
 import type {
   ActivityEntry,
   AnswerKey,
@@ -53,6 +55,7 @@ import {
   fetchQuizAttempts,
   fetchUserDocuments,
   fetchUserProfile,
+  clearStoredSnapshot,
   loadGuestSnapshot,
   removeUserDocument,
   saveActivity,
@@ -62,6 +65,7 @@ import {
   saveFlashcardSet,
   saveGuestSnapshot,
   saveQuizAttempt,
+  userCacheKey,
   saveStudyDocument,
   saveUserProfile,
   syncLeaderboardEntry,
@@ -80,6 +84,7 @@ import {
   findClassByJoinCode,
   loadPlatformGuestData,
   makeDefaultPlanner,
+  platformUserCacheKey,
   saveAnswerKey as saveAnswerKeyRemote,
   saveAssignment as saveAssignmentRemote,
   saveClassRoom as saveClassRemote,
@@ -90,9 +95,37 @@ import {
   saveUserSubdoc,
 } from '../services/platformStorage';
 import {
+  decideGoogleSignInMethod,
+  parsePendingGoogleAuth,
+  PENDING_GOOGLE_AUTH_KEY,
+  readSignInEnvironment,
   resolveViewFromHash,
+  serializePendingGoogleAuth,
   shouldNavigateAfterExplicitAuth,
+  type GoogleSignInMethod,
 } from '../utils/authRedirect';
+import { friendlyAuthError, shouldFallbackToRedirect } from '../utils/authErrors';
+import {
+  computeStreakFromDateKeys,
+  latestDateKey,
+  mergeById,
+  mergeDailyRecords,
+  mergePlanner,
+  type GuestProfileSettings,
+} from '../utils/persistence';
+import {
+  getStoredGuestRole,
+  resolveEffectiveRole,
+  setStoredGuestRole,
+} from '../utils/userRole';
+import {
+  TEACHER_SESSION_EVENT,
+  TEACHER_SESSION_KEY,
+  isTeacherSessionUnlocked,
+  lockTeacherSession,
+  unlockTeacherSession,
+  type TeacherGateResult,
+} from '../utils/teacherGate';
 
 export interface ToastNotice {
   id: string;
@@ -157,7 +190,19 @@ interface AppContextValue {
   authReady: boolean;
   user: User | null;
   profile: UserProfile | null;
+  /** Guest profile name/goal/settings, persisted on this device. */
+  guestProfile: GuestProfileSettings;
+  /** Effective display name (cloud profile, else guest name, else ''). */
+  displayName: string;
+  /** Effective daily goal minutes (cloud profile, else guest setting). */
+  dailyGoalMinutes: number;
   role: UserRole;
+  /** True only after the demo teacher gate is unlocked on this device. */
+  teacherUnlocked: boolean;
+  /** Validate teacher credentials; on success persist session + teacher role. */
+  unlockTeacher: (email: string, password: string) => Promise<TeacherGateResult>;
+  /** Lock teacher mode (logout): clear session and return to Student. */
+  lockTeacher: () => Promise<void>;
   guestTheme: 'light' | 'dark';
   theme: 'light' | 'dark';
   toggleTheme: () => void;
@@ -243,10 +288,11 @@ interface AppContextValue {
 
   authModalOpen: boolean;
   authModalMessage: string;
+  authModalError: string;
   authModalInitialMode: 'login' | 'signup';
   openAuthModal: (message?: string, pendingAction?: PendingAuthAction, mode?: 'login' | 'signup') => void;
   closeAuthModal: () => void;
-  signInGoogle: () => Promise<void>;
+  signInGoogle: () => Promise<GoogleSignInMethod>;
   signInEmail: (email: string, password: string) => Promise<void>;
   signUpEmail: (name: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
@@ -256,6 +302,7 @@ interface AppContextValue {
       Pick<
         UserProfile,
         | 'displayName'
+        | 'avatarId'
         | 'role'
         | 'dailyGoalMinutes'
         | 'notificationsEnabled'
@@ -264,7 +311,8 @@ interface AppContextValue {
         | 'preferredLanguage'
         | 'theme'
       >
-    >
+    >,
+    options?: { silent?: boolean }
   ) => Promise<void>;
   deleteAccount: () => Promise<void>;
 
@@ -299,14 +347,20 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function makeDefaultProfile(user: User, theme: 'light' | 'dark', lang: LanguageOption): UserProfile {
+function makeDefaultProfile(
+  user: User,
+  theme: 'light' | 'dark',
+  lang: LanguageOption,
+  role: UserRole = 'student'
+): UserProfile {
   const now = new Date().toISOString();
   return {
     uid: user.uid,
     displayName: user.displayName || user.email?.split('@')[0] || 'Student',
     email: user.email || '',
     photoURL: user.photoURL || '',
-    role: 'student',
+    // A guest who already picked Teacher keeps it on first sign-in.
+    role,
     dailyGoalMinutes: 45,
     preferredLanguage: lang,
     theme,
@@ -385,8 +439,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [guestRole, setGuestRole] = useState<UserRole>('student');
+  // Guest role is persisted (localStorage) so it survives reloads.
+  const [guestRole, setGuestRole] = useState<UserRole>(() => getStoredGuestRole());
+  // Teacher demo gate: session persisted in localStorage until locked.
+  const [teacherUnlocked, setTeacherUnlocked] = useState<boolean>(() =>
+    isTeacherSessionUnlocked()
+  );
+  useEffect(() => {
+    const refresh = () => setTeacherUnlocked(isTeacherSessionUnlocked());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === TEACHER_SESSION_KEY) refresh();
+    };
+    window.addEventListener(TEACHER_SESSION_EVENT, refresh);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(TEACHER_SESSION_EVENT, refresh);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
+  const [guestProfile, setGuestProfile] = useState<GuestProfileSettings>(guestInit.profile);
   const [guestTheme, setGuestTheme] = useState<'light' | 'dark'>(guestInit.theme);
   const [guestLanguage, setGuestLanguage] = useState<LanguageOption>(guestInit.language);
   const [documents, setDocuments] = useState<StudyDocument[]>(guestInit.documents);
@@ -418,14 +490,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     'Sign in to sync documents, assignments, YouTube notes, and AI tutoring across devices.'
   );
   const [pendingAction, setPendingAction] = useState<PendingAuthAction | null>(null);
+  const [authModalError, setAuthModalError] = useState('');
   const explicitAuthPendingRef = useRef(false);
   const [pendingChatQuestion, setPendingChatQuestion] = useState<string | null>(null);
   const [levelUpEvent, setLevelUpEvent] = useState<LevelUpEvent | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
+  const displayName =
+    profile?.displayName?.trim() || user?.displayName?.trim() || guestProfile.displayName.trim();
+  const dailyGoalMinutes = profile?.dailyGoalMinutes ?? guestProfile.dailyGoalMinutes;
   const theme: 'light' | 'dark' = profile?.theme ?? guestTheme;
   const preferredLanguage: LanguageOption = profile?.preferredLanguage ?? guestLanguage;
-  const role: UserRole = profile?.role ?? guestRole;
+  // Teacher is effective only while the demo gate session is unlocked;
+  // a stored teacher preference alone (or a locked session) stays Student.
+  const storedRole: UserRole = resolveEffectiveRole(profile?.role, guestRole);
+  const role: UserRole = storedRole === 'teacher' && teacherUnlocked ? 'teacher' : 'student';
 
   const setView = useCallback((next: AppView) => {
     const prev = viewRef.current;
@@ -519,11 +598,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Refs avoid stale closures inside onAuthStateChanged
   const docsRef = useRef(documents);
+  // Latest full workspace, for debounced/pagehide persistence + sign-in merge.
+  const stateRef = useRef({
+    user, profile, guestProfile, guestTheme, guestLanguage, guestRole,
+    documents, attempts, flashcardSets, activities, dailyRecords, seenQuestionIds,
+    enrollments, youtubeItems, tutorSessions, notes, planner, notifications,
+    classes, assignments, answerKeys, submissions, evaluations,
+  });
+  stateRef.current = {
+    user, profile, guestProfile, guestTheme, guestLanguage, guestRole,
+    documents, attempts, flashcardSets, activities, dailyRecords, seenQuestionIds,
+    enrollments, youtubeItems, tutorSessions, notes, planner, notifications,
+    classes, assignments, answerKeys, submissions, evaluations,
+  };
+  // UID whose cloud/cache merge finished; before that, never overwrite the
+  // per-account cache with the pre-hydration (guest) state.
+  const hydratedUidRef = useRef<string | null>(null);
   const guestThemeRef = useRef(guestTheme);
   const guestLanguageRef = useRef(guestLanguage);
+  const guestRoleRef = useRef(guestRole);
   useEffect(() => { docsRef.current = documents; }, [documents]);
   useEffect(() => { guestThemeRef.current = guestTheme; }, [guestTheme]);
   useEffect(() => { guestLanguageRef.current = guestLanguage; }, [guestLanguage]);
+  useEffect(() => { guestRoleRef.current = guestRole; }, [guestRole]);
 
   // Apply Tailwind dark class cleanly on <html>
   useEffect(() => {
@@ -551,151 +648,460 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Persist guest workspace in localStorage whenever signed out
-  useEffect(() => {
-    if (!authReady || user) return;
-    saveGuestSnapshot({
-      documents,
-      attempts,
-      flashcardSets,
-      activities,
-      dailyRecords,
-      seenQuestionIds,
-      theme: guestTheme,
-      language: guestLanguage,
-    });
-  }, [authReady, user, documents, attempts, flashcardSets, activities, dailyRecords, seenQuestionIds, guestTheme, guestLanguage]);
+  // Persist the workspace locally on every change (debounced), for guests
+  // AND signed-in users (per-account cache key, so sign-out returns to the
+  // untouched guest workspace). Flush immediately on pagehide/tab-hide so
+  // closing the app never loses the last edits. Quota-tiered pruning in
+  // the storage services keeps this from failing silently when full.
+  const persistNow = useCallback(() => {
+    const s = stateRef.current;
+    const snapshot = {
+      documents: s.documents,
+      attempts: s.attempts,
+      flashcardSets: s.flashcardSets,
+      activities: s.activities,
+      dailyRecords: s.dailyRecords,
+      seenQuestionIds: s.seenQuestionIds,
+      theme: s.guestTheme,
+      language: s.guestLanguage,
+      profile: s.guestProfile,
+      cachedProfile: s.user ? s.profile : null,
+    };
+    const platform = {
+      enrollments: s.enrollments,
+      youtubeItems: s.youtubeItems,
+      tutorSessions: s.tutorSessions,
+      notes: s.notes,
+      planner: s.planner,
+      notifications: s.notifications,
+      classes: s.classes,
+      assignments: s.assignments,
+      answerKeys: s.answerKeys,
+      submissions: s.submissions,
+      evaluations: s.evaluations,
+    };
+    if (s.user) {
+      if (hydratedUidRef.current !== s.user.uid) return;
+      saveGuestSnapshot(snapshot, userCacheKey(s.user.uid));
+      savePlatformGuestData(platform, platformUserCacheKey(s.user.uid));
+    } else {
+      saveGuestSnapshot(snapshot);
+      savePlatformGuestData(platform);
+    }
+  }, []);
 
   useEffect(() => {
-    if (!authReady || user) return;
-    savePlatformGuestData({
-      enrollments,
-      youtubeItems,
-      tutorSessions,
-      notes,
-      planner,
-      notifications,
-      classes,
-      assignments,
-      answerKeys,
-      submissions,
-      evaluations,
-    });
+    const timer = window.setTimeout(persistNow, 250);
+    return () => window.clearTimeout(timer);
   }, [
-    authReady,
-    user,
-    enrollments,
-    youtubeItems,
-    tutorSessions,
-    notes,
-    planner,
-    notifications,
-    classes,
-    assignments,
-    answerKeys,
-    submissions,
-    evaluations,
+    persistNow, authReady, user, profile, guestProfile, guestTheme, guestLanguage,
+    documents, attempts, flashcardSets, activities, dailyRecords, seenQuestionIds,
+    enrollments, youtubeItems, tutorSessions, notes, planner, notifications,
+    classes, assignments, answerKeys, submissions, evaluations,
   ]);
+
+  useEffect(() => {
+    const flush = () => persistNow();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') persistNow();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [persistNow]);
 
   // Boot Firestore connection check & Auth listener
   useEffect(() => {
     testFirestoreConnection();
+
+    // Returning from a Google redirect sign-in (mobile / installed PWA)?
+    // The pending flag survives the full-page round-trip to Google; the
+    // in-memory explicitAuthPendingRef alone would be lost on reload.
+    let pendingGoogleAuth = null as ReturnType<typeof parsePendingGoogleAuth>;
+    try {
+      pendingGoogleAuth = parsePendingGoogleAuth(
+        window.localStorage.getItem(PENDING_GOOGLE_AUTH_KEY)
+      );
+    } catch {
+      pendingGoogleAuth = null;
+    }
+    const clearPendingGoogleAuth = () => {
+      try {
+        window.localStorage.removeItem(PENDING_GOOGLE_AUTH_KEY);
+      } catch {
+        // ignore
+      }
+    };
+    if (pendingGoogleAuth) {
+      explicitAuthPendingRef.current = true;
+      if (pendingGoogleAuth.pendingAction) {
+        setPendingAction(pendingGoogleAuth.pendingAction);
+      }
+    }
+    authPersistenceReady
+      .then(() => getRedirectResult(auth))
+      .then((result) => {
+        if (result?.user) {
+          // Explicit sign-in just completed: land on the dashboard
+          // (navigation effect also handles this once authReady flips;
+          // direct setView covers the race where it already has).
+          explicitAuthPendingRef.current = true;
+          clearPendingGoogleAuth();
+          setAuthModalOpen(false);
+          notify('Signed in with Google.', 'success');
+          if (!pendingGoogleAuth?.pendingAction && viewRef.current === 'landing') {
+            setView('dashboard');
+          }
+        } else if (pendingGoogleAuth) {
+          // Came back without completing Google sign-in (e.g. pressed
+          // back): do not treat a pre-existing session as explicit auth.
+          explicitAuthPendingRef.current = false;
+          clearPendingGoogleAuth();
+        }
+      })
+      .catch((err) => {
+        clearPendingGoogleAuth();
+        if (auth.currentUser) {
+          explicitAuthPendingRef.current = true;
+          setAuthModalOpen(false);
+          return;
+        }
+        explicitAuthPendingRef.current = false;
+        if (pendingGoogleAuth) {
+          setAuthModalError(friendlyAuthError(err, 'google', window.location.hostname));
+          setAuthModalOpen(true);
+        } else {
+          console.error('Google redirect sign-in failed:', err);
+        }
+      });
+
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       if (!nextUser) {
+        hydratedUidRef.current = null;
         setProfile(null);
         setAuthReady(true);
         return;
       }
+      const uid = nextUser.uid;
+      // Local side of the merge: current (guest) workspace + this account's
+      // on-device cache from previous sessions. Union, never replace, so
+      // signing in cannot lose guest notes/quizzes/etc. (previously only
+      // documents were merged; everything else was overwritten by cloud).
+      const local = stateRef.current;
+      const cacheSnap = loadGuestSnapshot(userCacheKey(uid));
+      const cachePlat = loadPlatformGuestData(platformUserCacheKey(uid));
+      const own = <T extends { ownerId: string }>(items: T[]): T[] =>
+        items.map((i) => ({ ...i, ownerId: uid }));
+      const localDocs = mergeById(cacheSnap.documents, local.documents).merged;
+      const localAttempts = mergeById(cacheSnap.attempts, local.attempts).merged;
+      const localCards = mergeById(cacheSnap.flashcardSets, local.flashcardSets).merged;
+      const localActs = mergeById(cacheSnap.activities, local.activities).merged;
+      const localDaily = mergeDailyRecords(cacheSnap.dailyRecords, local.dailyRecords).merged;
+      const localEnrollments = mergeById(cachePlat.enrollments, local.enrollments).merged;
+      const localYT = mergeById(cachePlat.youtubeItems, local.youtubeItems).merged;
+      const localTutor = mergeById(cachePlat.tutorSessions, local.tutorSessions).merged;
+      const localNotes = mergeById(cachePlat.notes, local.notes).merged;
+      const localPlanner = mergePlanner(cachePlat.planner, local.planner).merged;
+      const localNotifs = mergeById(cachePlat.notifications, local.notifications).merged;
+      const localClasses = mergeById(cachePlat.classes, local.classes).merged;
+      const localAssignments = mergeById(cachePlat.assignments, local.assignments).merged;
+      const localKeys = mergeById(cachePlat.answerKeys, local.answerKeys).merged;
+      const localSubs = mergeById(cachePlat.submissions, local.submissions).merged;
+      const localEvals = mergeById(cachePlat.evaluations, local.evaluations).merged;
+      const localSeen = Array.from(
+        new Set([...cacheSnap.seenQuestionIds, ...local.seenQuestionIds])
+      );
+
+      const applyWorkspace = (w: {
+        documents: StudyDocument[]; attempts: QuizAttempt[]; flashcardSets: FlashcardSet[];
+        activities: ActivityEntry[]; dailyRecords: DailyChallengeRecord[]; seenQuestionIds: string[];
+        enrollments: LearningEnrollment[]; youtubeItems: YouTubeStudyItem[];
+        tutorSessions: TutorChatSession[]; notes: NoteItem[]; planner: StudyPlannerData;
+        notifications: AppNotification[]; classes: ClassRoom[]; assignments: Assignment[];
+        answerKeys: AnswerKey[]; submissions: AssignmentSubmission[]; evaluations: AssignmentEvaluation[];
+      }) => {
+        const byDesc = (a: { createdAt: string }, b: { createdAt: string }) =>
+          b.createdAt.localeCompare(a.createdAt);
+        const byUpdatedDesc = (a: { updatedAt: string }, b: { updatedAt: string }) =>
+          b.updatedAt.localeCompare(a.updatedAt);
+        setDocuments([...w.documents].sort(byDesc));
+        setActiveDocId((prev) =>
+          prev && w.documents.some((d) => d.id === prev) ? prev : w.documents[0]?.id ?? null
+        );
+        setAttempts([...w.attempts].sort(byDesc));
+        setSeenQuestionIds(w.seenQuestionIds);
+        setFlashcardSets([...w.flashcardSets].sort(byUpdatedDesc));
+        setActivities([...w.activities].sort(byDesc).slice(0, 80));
+        setDailyRecords([...w.dailyRecords].sort((a, b) => b.dateKey.localeCompare(a.dateKey)));
+        setEnrollments(w.enrollments);
+        setYouTubeItems([...w.youtubeItems].sort(byUpdatedDesc));
+        setTutorSessions([...w.tutorSessions].sort(byUpdatedDesc));
+        setNotes([...w.notes].sort(byUpdatedDesc));
+        setPlanner({ ...w.planner, ownerId: uid });
+        setNotifications([...w.notifications].sort(byDesc));
+        setClasses(w.classes);
+        setAssignments([...w.assignments].sort((a, b) => a.dueDate.localeCompare(b.dueDate)));
+        setAnswerKeys(w.answerKeys);
+        setSubmissions(w.submissions);
+        setEvaluations(w.evaluations);
+      };
+
       try {
-        let loadedProfile = await fetchUserProfile(nextUser.uid);
-        if (!loadedProfile) {
-          loadedProfile = makeDefaultProfile(nextUser, guestThemeRef.current, guestLanguageRef.current);
-          await saveUserProfile(loadedProfile);
-          await syncLeaderboardEntry(loadedProfile);
-        } else if (loadedProfile.weeklyXpResetKey !== getWeekKey()) {
-          loadedProfile = {
-            ...loadedProfile,
-            weeklyXp: 0,
-            weeklyXpResetKey: getWeekKey(),
-            updatedAt: new Date().toISOString(),
-          };
-          await saveUserProfile(loadedProfile);
-        }
-        setProfile(loadedProfile);
-
         const [
-          remoteDocs,
-          remoteAttempts,
-          remoteCards,
-          remoteActs,
-          remoteDaily,
-          remoteEnrollments,
-          remoteYT,
-          remoteTutor,
-          remoteNotes,
-          remotePlanner,
-          remoteNotifs,
-          remoteClasses,
-          remoteKeys,
-          remoteEvals,
+          remoteProfile, remoteDocs, remoteAttempts, remoteCards, remoteActs,
+          remoteDaily, remoteEnrollments, remoteYT, remoteTutor, remoteNotes,
+          remotePlanner, remoteNotifs, remoteClasses, remoteKeys, remoteEvals,
         ] = await Promise.all([
-          fetchUserDocuments(nextUser.uid),
-          fetchQuizAttempts(nextUser.uid),
-          fetchFlashcardSets(nextUser.uid),
-          fetchActivities(nextUser.uid),
-          fetchDailyChallenges(nextUser.uid),
-          fetchUserSubcollection<LearningEnrollment>(nextUser.uid, 'learningEnrollments', 60),
-          fetchUserSubcollection<YouTubeStudyItem>(nextUser.uid, 'youtubeTranscripts', 30),
-          fetchUserSubcollection<TutorChatSession>(nextUser.uid, 'tutorChats', 30),
-          fetchUserSubcollection<NoteItem>(nextUser.uid, 'notes', 80),
-          fetchStudyPlanner(nextUser.uid),
-          fetchUserSubcollection<AppNotification>(nextUser.uid, 'notifications', 50),
-          fetchClassesForUser(nextUser.uid),
-          fetchTeacherAnswerKeys(nextUser.uid),
-          fetchEvaluationsForUser(nextUser.uid),
+          fetchUserProfile(uid),
+          fetchUserDocuments(uid),
+          fetchQuizAttempts(uid),
+          fetchFlashcardSets(uid),
+          fetchActivities(uid),
+          fetchDailyChallenges(uid),
+          fetchUserSubcollection<LearningEnrollment>(uid, 'learningEnrollments', 60),
+          fetchUserSubcollection<YouTubeStudyItem>(uid, 'youtubeTranscripts', 30),
+          fetchUserSubcollection<TutorChatSession>(uid, 'tutorChats', 30),
+          fetchUserSubcollection<NoteItem>(uid, 'notes', 80),
+          fetchStudyPlanner(uid),
+          fetchUserSubcollection<AppNotification>(uid, 'notifications', 50),
+          fetchClassesForUser(uid),
+          fetchTeacherAnswerKeys(uid),
+          fetchEvaluationsForUser(uid),
         ]);
+        const remoteAssignments = await fetchAssignmentsForClasses(
+          uid, remoteClasses.map((c) => c.id)
+        );
+        const remoteSubs = await fetchSubmissionsForUser(
+          uid, remoteAssignments.filter((a) => a.teacherId === uid).map((a) => a.id)
+        );
 
-        const classIds = remoteClasses.map((c) => c.id);
-        const remoteAssignments = await fetchAssignmentsForClasses(nextUser.uid, classIds);
-        const taughtAssignmentIds = remoteAssignments
-          .filter((a) => a.teacherId === nextUser.uid)
-          .map((a) => a.id);
-        const remoteSubs = await fetchSubmissionsForUser(nextUser.uid, taughtAssignmentIds);
-
-        // Preserve guest-uploaded PDFs across sign-in
-        const mergedDocs = [...remoteDocs];
+        // Documents dedupe by content hash as well as id.
         const remoteHashes = new Set(remoteDocs.map((d) => d.contentHash));
-        for (const gd of docsRef.current) {
-          if (!remoteHashes.has(gd.contentHash)) {
-            const migrated: StudyDocument = { ...gd, ownerId: nextUser.uid };
-            mergedDocs.unshift(migrated);
-            saveStudyDocument(nextUser.uid, migrated).catch(() => undefined);
-          }
-        }
-        setDocuments(mergedDocs);
-        setActiveDocId((prev) => prev || mergedDocs[0]?.id || null);
-        setAttempts(remoteAttempts);
-        setSeenQuestionIds(Array.from(new Set(remoteAttempts.flatMap((a) => a.questionIds))));
-        setFlashcardSets(remoteCards);
-        setActivities(remoteActs);
-        setDailyRecords(remoteDaily);
+        const docsMerge = mergeById(
+          remoteDocs,
+          own(localDocs).filter(
+            (d) => !remoteHashes.has(d.contentHash) || remoteDocs.some((r) => r.id === d.id)
+          )
+        );
+        const attemptsMerge = mergeById(remoteAttempts, own(localAttempts));
+        const cardsMerge = mergeById(remoteCards, own(localCards));
+        const actsMerge = mergeById(remoteActs, own(localActs));
+        const dailyMerge = mergeDailyRecords(remoteDaily, localDaily);
+        const enrollMerge = mergeById(remoteEnrollments, own(localEnrollments));
+        const ytMerge = mergeById(remoteYT, own(localYT));
+        const tutorMerge = mergeById(remoteTutor, own(localTutor));
+        const notesMerge = mergeById(remoteNotes, own(localNotes));
+        const plannerMerge = mergePlanner(remotePlanner, { ...localPlanner, ownerId: uid });
+        const notifMerge = mergeById(remoteNotifs, own(localNotifs));
+        // Guest-created shared records: re-own 'guest' ids to this account.
+        const reownClass = (c: ClassRoom): ClassRoom => ({
+          ...c,
+          teacherId: c.teacherId === 'guest' ? uid : c.teacherId,
+          studentIds: c.studentIds.map((id) => (id === 'guest' ? uid : id)),
+        });
+        const classMerge = mergeById(remoteClasses, localClasses.map(reownClass));
+        const assignMerge = mergeById(
+          remoteAssignments,
+          localAssignments.map((a) => ({ ...a, teacherId: a.teacherId === 'guest' ? uid : a.teacherId }))
+        );
+        const keysMerge = mergeById(
+          remoteKeys,
+          localKeys.map((k) => ({ ...k, teacherId: k.teacherId === 'guest' ? uid : k.teacherId }))
+        );
+        const subsMerge = mergeById(
+          remoteSubs,
+          localSubs.map((s) => ({ ...s, studentId: s.studentId === 'guest' ? uid : s.studentId }))
+        );
+        const evalsMerge = mergeById(
+          remoteEvals,
+          localEvals.map((e) => ({
+            ...e,
+            studentId: e.studentId === 'guest' ? uid : e.studentId,
+            teacherId: e.teacherId === 'guest' ? uid : e.teacherId,
+          }))
+        );
 
-        setEnrollments(remoteEnrollments);
-        setYouTubeItems(remoteYT.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
-        setTutorSessions(remoteTutor.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
-        setNotes(remoteNotes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
-        setPlanner(remotePlanner);
-        setNotifications(remoteNotifs.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-        setClasses(remoteClasses);
-        setAssignments(remoteAssignments.sort((a, b) => a.dueDate.localeCompare(b.dueDate)));
-        setAnswerKeys(remoteKeys);
-        setSubmissions(remoteSubs);
-        setEvaluations(remoteEvals);
+        // Profile: seed a brand-new account from guest progress; credit an
+        // existing account only for local attempts never merged before
+        // (marker prevents double-counting XP on every sign-in).
+        const todayKey = getTodayKey();
+        const activityKeys = [
+          ...attemptsMerge.merged.map((a) => a.createdAt.slice(0, 10)),
+          ...dailyMerge.merged.map((d) => d.dateKey),
+        ];
+        const computedStreak = computeStreakFromDateKeys(activityKeys, todayKey);
+        const lastActive = latestDateKey(activityKeys, todayKey);
+        const cardsLearned = cardsMerge.merged.reduce((s, f) => s + f.learnedCount, 0);
+        const isNewProfile = !remoteProfile;
+        let profile: UserProfile =
+          remoteProfile ??
+          makeDefaultProfile(nextUser, guestThemeRef.current, guestLanguageRef.current, guestRoleRef.current);
+        if (isNewProfile) {
+          if (local.guestProfile.displayName.trim()) {
+            profile.displayName = local.guestProfile.displayName.trim();
+          }
+          profile.dailyGoalMinutes = local.guestProfile.dailyGoalMinutes;
+          profile.notificationsEnabled = local.guestProfile.notificationsEnabled;
+          profile.showOnLeaderboard = local.guestProfile.showOnLeaderboard;
+          profile.selectedSubjects = local.guestProfile.selectedSubjects;
+        }
+        const markerKey = `studymate_merged_attempts_v1:${uid}`;
+        let mergedIds = new Set<string>();
+        try {
+          const raw = window.localStorage.getItem(markerKey);
+          if (raw) mergedIds = new Set(JSON.parse(raw) as string[]);
+        } catch { /* marker unreadable: localOnly check still guards XP */ }
+        const creditable = attemptsMerge.localOnly.filter((a) => !mergedIds.has(a.id));
+        if (creditable.length > 0) {
+          const weekKey = getWeekKey();
+          const xp = creditable.reduce((s, a) => s + a.xpEarned, 0);
+          profile = {
+            ...profile,
+            totalXp: profile.totalXp + xp,
+            weeklyXp:
+              (profile.weeklyXpResetKey === weekKey ? profile.weeklyXp : 0) +
+              creditable
+                .filter((a) => getWeekKey(new Date(a.createdAt)) === weekKey)
+                .reduce((s, a) => s + a.xpEarned, 0),
+            weeklyXpResetKey: weekKey,
+            quizzesCompleted: profile.quizzesCompleted + creditable.length,
+            questionsAttempted:
+              profile.questionsAttempted + creditable.reduce((s, a) => s + a.totalQuestions, 0),
+            correctAnswers:
+              profile.correctAnswers + creditable.reduce((s, a) => s + a.correctCount, 0),
+            perfectScores:
+              profile.perfectScores + creditable.filter((a) => a.isPerfect).length,
+            totalStudyMinutes:
+              profile.totalStudyMinutes +
+              creditable.reduce((s, a) => s + Math.max(1, Math.round(a.durationSeconds / 60)), 0),
+          };
+        } else if (profile.weeklyXpResetKey !== getWeekKey()) {
+          profile = { ...profile, weeklyXp: 0, weeklyXpResetKey: getWeekKey() };
+        }
+        profile = {
+          ...profile,
+          level: getLevelForXp(profile.totalXp).current.level,
+          streak: Math.max(
+            profile.lastActiveDate >= new Date(Date.parse(`${todayKey}T00:00:00Z`) - 86400000).toISOString().slice(0, 10) ? profile.streak : 0,
+            computedStreak
+          ),
+          lastActiveDate: lastActive > profile.lastActiveDate ? lastActive : profile.lastActiveDate,
+          cardsLearned: Math.max(profile.cardsLearned, cardsLearned),
+          unlockedBadges: Array.from(new Set([
+            ...profile.unlockedBadges,
+            ...evaluateUnlockedBadges(
+              {
+                quizzesCompleted: profile.quizzesCompleted,
+                questionsAttempted: profile.questionsAttempted,
+                streak: computedStreak,
+                perfectScores: profile.perfectScores,
+                unlockedBadges: profile.unlockedBadges,
+              },
+              attemptsMerge.merged
+            ).map((b) => b.id),
+          ])),
+          updatedAt: new Date().toISOString(),
+        };
+        setProfile(profile);
+        // Persist profile + marker together: only mark attempts merged once
+        // the credited XP is safely stored.
+        saveUserProfile(profile)
+          .then(() => {
+            try {
+              const all = Array.from(new Set([...mergedIds, ...localAttempts.map((a) => a.id)]));
+              window.localStorage.setItem(markerKey, JSON.stringify(all.slice(-500)));
+            } catch { /* ignore */ }
+            return syncLeaderboardEntry(profile);
+          })
+          .catch(() => undefined);
+
+        applyWorkspace({
+          documents: docsMerge.merged,
+          attempts: attemptsMerge.merged,
+          flashcardSets: cardsMerge.merged,
+          activities: actsMerge.merged,
+          dailyRecords: dailyMerge.merged,
+          seenQuestionIds: Array.from(new Set([
+            ...localSeen,
+            ...attemptsMerge.merged.flatMap((a) => a.questionIds),
+          ])),
+          enrollments: enrollMerge.merged,
+          youtubeItems: ytMerge.merged,
+          tutorSessions: tutorMerge.merged,
+          notes: notesMerge.merged,
+          planner: plannerMerge.merged,
+          notifications: notifMerge.merged,
+          classes: classMerge.merged,
+          assignments: assignMerge.merged,
+          answerKeys: keysMerge.merged,
+          submissions: subsMerge.merged,
+          evaluations: evalsMerge.merged,
+        });
+
+        // Upload guest/cache-only items so they exist on other devices too.
+        // Failures are non-fatal: the per-account local cache keeps them and
+        // the next sign-in retries (they stay "localOnly" until uploaded).
+        const upload = (p: Promise<unknown>) => { void p.catch(() => undefined); };
+        docsMerge.localOnly.forEach((d) => upload(saveStudyDocument(uid, d)));
+        attemptsMerge.localOnly.forEach((a) => upload(saveQuizAttempt(uid, a)));
+        cardsMerge.localOnly.forEach((c) => upload(saveFlashcardSet(uid, c)));
+        actsMerge.localOnly.forEach((a) => upload(saveActivity(uid, a)));
+        dailyMerge.localOnly.forEach((d) => upload(saveDailyChallengeRecord(uid, d)));
+        enrollMerge.localOnly.forEach((e) =>
+          upload(saveUserSubdoc(uid, 'learningEnrollments', e.id, e as unknown as Record<string, unknown>)));
+        ytMerge.localOnly.forEach((y) =>
+          upload(saveUserSubdoc(uid, 'youtubeTranscripts', y.id,
+            { ...y, segments: y.segments.slice(0, 350) } as unknown as Record<string, unknown>)));
+        tutorMerge.localOnly.forEach((t) =>
+          upload(saveUserSubdoc(uid, 'tutorChats', t.id,
+            { ...t, messages: t.messages.slice(-40) } as unknown as Record<string, unknown>)));
+        notesMerge.localOnly.forEach((n) =>
+          upload(saveUserSubdoc(uid, 'notes', n.id, n as unknown as Record<string, unknown>)));
+        notifMerge.localOnly.forEach((n) =>
+          upload(saveUserSubdoc(uid, 'notifications', n.id, n as unknown as Record<string, unknown>)));
+        if (plannerMerge.changed) {
+          upload(saveStudyPlannerRemote(uid, { ...plannerMerge.merged, ownerId: uid }));
+        }
+        classMerge.localOnly
+          .filter((c) => c.teacherId === uid || c.studentIds.includes(uid))
+          .forEach((c) => upload(saveClassRemote(c)));
+        assignMerge.localOnly
+          .filter((a) => a.teacherId === uid)
+          .forEach((a) => upload(saveAssignmentRemote(a)));
+        keysMerge.localOnly
+          .filter((k) => k.teacherId === uid)
+          .forEach((k) => upload(saveAnswerKeyRemote(k)));
+        subsMerge.localOnly
+          .filter((s) => s.studentId === uid)
+          .forEach((s) => upload(saveSubmissionRemote(s)));
+        evalsMerge.localOnly
+          .filter((e) => e.teacherId === uid)
+          .forEach((e) => upload(saveEvaluationRemote(e)));
       } catch (err) {
+        // Cloud unreachable (offline / rules): fall back to the merged
+        // guest + on-device account cache instead of an empty workspace.
         console.error('Error hydrating user account:', err);
-        notify('Signed in, but cloud data sync hit an issue.', 'warning');
+        setProfile(
+          cacheSnap.cachedProfile ??
+            makeDefaultProfile(nextUser, guestThemeRef.current, guestLanguageRef.current, guestRoleRef.current)
+        );
+        applyWorkspace({
+          documents: own(localDocs), attempts: own(localAttempts),
+          flashcardSets: own(localCards), activities: own(localActs),
+          dailyRecords: localDaily, seenQuestionIds: localSeen,
+          enrollments: own(localEnrollments), youtubeItems: own(localYT),
+          tutorSessions: own(localTutor), notes: own(localNotes),
+          planner: localPlanner, notifications: own(localNotifs),
+          classes: localClasses, assignments: localAssignments,
+          answerKeys: localKeys, submissions: localSubs, evaluations: localEvals,
+        });
+        notify('Signed in — showing your saved on-device workspace while cloud sync is unavailable.', 'warning');
       } finally {
+        hydratedUidRef.current = uid;
         setAuthReady(true);
       }
     });
@@ -917,8 +1323,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             a.difficulty === params.difficulty
         );
 
-      const prevStreak = profile?.streak ?? 0;
-      const prevLastActive = profile?.lastActiveDate ?? '';
+      const guestActivityKeys = [
+        ...attempts.map((a) => a.createdAt.slice(0, 10)),
+        ...dailyRecords.map((d) => d.dateKey),
+      ];
+      const prevStreak =
+        profile?.streak ?? computeStreakFromDateKeys(guestActivityKeys, todayKey);
+      const prevLastActive =
+        profile?.lastActiveDate ?? latestDateKey(guestActivityKeys, todayKey);
       const streakInfo = computeNextStreak(prevLastActive, prevStreak, todayKey);
       const xpResult = calculateQuizXp({
         difficulty: params.difficulty,
@@ -1050,7 +1462,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return { xpAwarded: xpResult.totalXp, isDuplicateSet, levelUp };
     },
-    [attempts, profile, user, pushActivity, pushNotification]
+    [attempts, dailyRecords, profile, user, pushActivity, pushNotification]
   );
 
   // --- Flashcards ---
@@ -1361,6 +1773,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       setAuthModalInitialMode(mode);
       setPendingAction(action ?? null);
+      setAuthModalError('');
       setAuthModalOpen(true);
     },
     []
@@ -1370,21 +1783,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAuthModalOpen(false);
   }, []);
 
-  const signInGoogle = useCallback(async () => {
+  const signInGoogle = useCallback(async (): Promise<GoogleSignInMethod> => {
     explicitAuthPendingRef.current = true;
+    const startRedirect = async (): Promise<GoogleSignInMethod> => {
+      // Persist intent (and any pending action) across the full-page
+      // round-trip to Google; read back on app load above.
+      try {
+        window.localStorage.setItem(
+          PENDING_GOOGLE_AUTH_KEY,
+          serializePendingGoogleAuth({ startedAt: Date.now(), pendingAction })
+        );
+      } catch {
+        // Storage blocked: redirect may still work, landing nav may not.
+      }
+      await signInWithRedirect(auth, googleProvider);
+      return 'redirect';
+    };
     try {
-      await signInWithPopup(auth, googleProvider);
+      await authPersistenceReady;
+      // Desktop: popup. Mobile / installed PWA / in-app webview: redirect
+      // (popups are blocked or have nowhere to return to there).
+      if (decideGoogleSignInMethod(readSignInEnvironment()) === 'redirect') {
+        return await startRedirect();
+      }
+      try {
+        await signInWithPopup(auth, googleProvider);
+      } catch (err) {
+        // Popup blocked / unsupported environment: retry as redirect.
+        // User-cancelled and config errors are NOT retried (see authErrors).
+        if (!shouldFallbackToRedirect(err)) throw err;
+        return await startRedirect();
+      }
       notify('Signed in with Google.', 'success');
+      return 'popup';
     } catch (err) {
       explicitAuthPendingRef.current = false;
+      try {
+        window.localStorage.removeItem(PENDING_GOOGLE_AUTH_KEY);
+      } catch {
+        // ignore
+      }
       throw err;
     }
-  }, [notify]);
+  }, [notify, pendingAction]);
 
   const signInEmail = useCallback(
     async (email: string, password: string) => {
       explicitAuthPendingRef.current = true;
       try {
+        await authPersistenceReady;
         await signInWithEmailAndPassword(auth, email.trim(), password);
         notify('Welcome back to AI StudyMate.', 'success');
       } catch (err) {
@@ -1399,6 +1846,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (name: string, email: string, password: string) => {
       explicitAuthPendingRef.current = true;
       try {
+        await authPersistenceReady;
         const trimmedName = name.trim();
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         if (trimmedName) {
@@ -1406,7 +1854,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const nextProfile = makeDefaultProfile(
             { ...cred.user, displayName: trimmedName } as User,
             guestThemeRef.current,
-            guestLanguageRef.current
+            guestLanguageRef.current,
+            guestRoleRef.current
           );
           setProfile(nextProfile);
           await saveUserProfile(nextProfile).catch(() => undefined);
@@ -1431,10 +1880,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = useCallback(async () => {
     explicitAuthPendingRef.current = false;
+    try {
+      window.localStorage.removeItem(PENDING_GOOGLE_AUTH_KEY);
+    } catch {
+      // ignore
+    }
     await signOut(auth);
     const freshGuest = loadGuestSnapshot();
     const freshPlatform = loadPlatformGuestData();
+    hydratedUidRef.current = null;
     setProfile(null);
+    setGuestProfile(freshGuest.profile);
+    setGuestTheme(freshGuest.theme);
+    setGuestLanguage(freshGuest.language);
     setDocuments(freshGuest.documents);
     setActiveDocId(freshGuest.documents[0]?.id ?? null);
     setAttempts(freshGuest.attempts);
@@ -1475,10 +1933,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateUserSettings = useCallback(
     async (
-      patch: Partial<
+      patchInput: Partial<
         Pick<
           UserProfile,
           | 'displayName'
+          | 'avatarId'
           | 'role'
           | 'dailyGoalMinutes'
           | 'notificationsEnabled'
@@ -1487,13 +1946,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           | 'preferredLanguage'
           | 'theme'
         >
-      >
+      >,
+      options?: { silent?: boolean }
     ) => {
+      const patch = { ...patchInput };
+      if (patch.role === 'teacher') {
+        // Every role switch to Teacher goes through the demo gate first —
+        // no caller (Profile select, portal button, future code) can bypass it.
+        if (!isTeacherSessionUnlocked()) {
+          notify('Teacher mode is locked. Enter the teacher email and password first.', 'warning');
+          return;
+        }
+        setTeacherUnlocked(true);
+      }
       if (patch.theme) setGuestTheme(patch.theme);
       if (patch.preferredLanguage) setGuestLanguage(patch.preferredLanguage);
-      if (patch.role) setGuestRole(patch.role);
+      if (patch.role) {
+        // Always persist locally too: guests keep it across reloads, and
+        // signed-in users keep it if they later sign out. Signed-in users
+        // additionally save it to their cloud profile below.
+        setGuestRole(patch.role);
+        setStoredGuestRole(patch.role);
+      }
+      // Guest profile name/goal/settings persist on this device (previously
+      // silently dropped for guests, so the name/goal reset on refresh).
+      // Mirrored for signed-in users too so sign-out keeps them.
+      setGuestProfile((prev) => ({
+        displayName: patch.displayName?.trim().slice(0, 80) ?? prev.displayName,
+        dailyGoalMinutes:
+          patch.dailyGoalMinutes !== undefined
+            ? Math.max(10, Math.min(480, Math.floor(patch.dailyGoalMinutes) || 45))
+            : prev.dailyGoalMinutes,
+        notificationsEnabled: patch.notificationsEnabled ?? prev.notificationsEnabled,
+        showOnLeaderboard: patch.showOnLeaderboard ?? prev.showOnLeaderboard,
+        selectedSubjects: patch.selectedSubjects ?? prev.selectedSubjects,
+      }));
       if (!profile || !user) {
-        if (patch.role) notify(`Workspace mode set to ${patch.role}.`, 'info');
+        if (!options?.silent) {
+          if (patch.role) notify(`Workspace mode set to ${patch.role}.`, 'info');
+          else if (patch.displayName) notify('Name saved on this device.', 'success');
+        }
         return;
       }
       const updated: UserProfile = {
@@ -1504,32 +1996,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setProfile(updated);
       await saveUserProfile(updated);
       await syncLeaderboardEntry(updated);
-      notify('Settings saved.', 'success');
+      const patchKeys = Object.keys(patch).filter(
+        (key) => patch[key as keyof typeof patch] !== undefined
+      );
+      if (!options?.silent && !(patchKeys.length === 1 && patchKeys[0] === 'avatarId')) {
+        notify('Settings saved.', 'success');
+      }
     },
     [profile, user, notify]
   );
 
+  const unlockTeacher = useCallback(
+    async (email: string, password: string): Promise<TeacherGateResult> => {
+      const result = unlockTeacherSession(email, password);
+      if (!result.ok) return result;
+      setTeacherUnlocked(true);
+      try {
+        await updateUserSettings({ role: 'teacher' }, { silent: true });
+      } catch {
+        // Local session + guest role already persist; cloud profile sync
+        // must not block opening the portal.
+      }
+      notify('Teacher Portal unlocked. Welcome, Teacher!', 'success');
+      return result;
+    },
+    [updateUserSettings, notify]
+  );
+
+  const lockTeacher = useCallback(async () => {
+    lockTeacherSession();
+    setTeacherUnlocked(false);
+    try {
+      await updateUserSettings({ role: 'student' }, { silent: true });
+    } catch {
+      // Session is already locked locally regardless of cloud sync.
+    }
+    notify('Teacher mode locked. You are back in Student mode.', 'info');
+  }, [updateUserSettings, notify]);
+
   const deleteAccount = useCallback(async () => {
     if (!user) return;
-    await deleteAllUserRecords(user.uid);
+    const uid = user.uid;
+    await deleteAllUserRecords(uid);
     await deleteUser(user);
+    clearStoredSnapshot(userCacheKey(uid));
+    clearStoredSnapshot(platformUserCacheKey(uid));
+    try {
+      window.localStorage.removeItem(`studymate_merged_attempts_v1:${uid}`);
+    } catch { /* ignore */ }
+    hydratedUidRef.current = null;
+    const freshGuest = loadGuestSnapshot();
+    const freshPlatform = loadPlatformGuestData();
     setProfile(null);
-    setDocuments([]);
-    setAttempts([]);
-    setFlashcardSets([]);
-    setActivities([]);
-    setDailyRecords([]);
-    setEnrollments([]);
-    setYouTubeItems([]);
-    setTutorSessions([]);
-    setNotes([]);
-    setPlanner(makeDefaultPlanner('guest'));
-    setNotifications([]);
-    setClasses([]);
-    setAssignments([]);
-    setAnswerKeys([]);
-    setSubmissions([]);
-    setEvaluations([]);
+    setGuestProfile(freshGuest.profile);
+    setDocuments(freshGuest.documents);
+    setActiveDocId(freshGuest.documents[0]?.id ?? null);
+    setAttempts(freshGuest.attempts);
+    setSeenQuestionIds(freshGuest.seenQuestionIds);
+    setFlashcardSets(freshGuest.flashcardSets);
+    setActivities(freshGuest.activities);
+    setDailyRecords(freshGuest.dailyRecords);
+    setEnrollments(freshPlatform.enrollments);
+    setYouTubeItems(freshPlatform.youtubeItems);
+    setTutorSessions(freshPlatform.tutorSessions);
+    setNotes(freshPlatform.notes);
+    setPlanner(freshPlatform.planner);
+    setNotifications(freshPlatform.notifications);
+    setClasses(freshPlatform.classes);
+    setAssignments(freshPlatform.assignments);
+    setAnswerKeys(freshPlatform.answerKeys);
+    setSubmissions(freshPlatform.submissions);
+    setEvaluations(freshPlatform.evaluations);
     notify('Account and cloud data removed.', 'info');
   }, [user, notify]);
 
@@ -1552,7 +2089,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cardsLearned = profile
       ? profile.cardsLearned
       : flashcardSets.reduce((s, f) => s + f.learnedCount, 0);
-    const streak = profile ? profile.streak : dailyRecords.length > 0 ? 1 : 0;
+    const activityKeys = [
+      ...attempts.map((a) => a.createdAt.slice(0, 10)),
+      ...dailyRecords.map((d) => d.dateKey),
+    ];
+    const computedStreak = computeStreakFromDateKeys(activityKeys, getTodayKey());
+    const streak = profile
+      ? Math.max(
+          profile.lastActiveDate >=
+            new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+            ? profile.streak
+            : 0,
+          computedStreak
+        )
+      : computedStreak;
     const levelInfo = getLevelForXp(totalXp);
     const unlockedBadges = profile
       ? profile.unlockedBadges
@@ -1605,7 +2155,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         authReady,
         user,
         profile,
+        guestProfile,
+        displayName,
+        dailyGoalMinutes,
         role,
+        teacherUnlocked,
+        unlockTeacher,
+        lockTeacher,
         guestTheme,
         theme,
         toggleTheme,
@@ -1666,6 +2222,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearQuizPreset: () => setQuizPreset(null),
         authModalOpen,
         authModalMessage,
+        authModalError,
         authModalInitialMode,
         openAuthModal,
         closeAuthModal,

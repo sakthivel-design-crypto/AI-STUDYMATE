@@ -11,6 +11,15 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  defaultGuestProfile,
+  defaultStorage,
+  parseGuestProfile,
+  parseVersioned,
+  wrapVersioned,
+  writeWithQuotaFallback,
+  type GuestProfileSettings,
+} from '../utils/persistence';
 import type {
   ActivityEntry,
   ChatMessage,
@@ -23,7 +32,13 @@ import type {
   UserProfile,
 } from '../types';
 
-const GUEST_STORAGE_KEY = 'studymate_guest_state_v1';
+export const GUEST_STORAGE_KEY = 'studymate_guest_state_v1';
+
+/** Per-account local cache key: signed-in work survives refresh/offline
+ *  without leaking into the guest workspace after sign-out. */
+export function userCacheKey(uid: string): string {
+  return `studymate_user_state_v2:${uid}`;
+}
 
 export interface GuestSnapshot {
   documents: StudyDocument[];
@@ -34,53 +49,154 @@ export interface GuestSnapshot {
   seenQuestionIds: string[];
   theme: 'light' | 'dark';
   language: 'english' | 'tamil' | 'simple_english';
+  /** Guest profile name/goal/settings (legacy v1 payloads lack this). */
+  profile: GuestProfileSettings;
+  /** Full cloud profile, only stored in the per-account cache. */
+  cachedProfile?: UserProfile | null;
 }
 
-export function loadGuestSnapshot(): GuestSnapshot {
-  try {
-    const raw = localStorage.getItem(GUEST_STORAGE_KEY);
-    if (!raw) throw new Error('empty');
-    const parsed = JSON.parse(raw);
-    return {
-      documents: Array.isArray(parsed.documents) ? parsed.documents : [],
-      attempts: Array.isArray(parsed.attempts) ? parsed.attempts : [],
-      flashcardSets: Array.isArray(parsed.flashcardSets) ? parsed.flashcardSets : [],
-      activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-      dailyRecords: Array.isArray(parsed.dailyRecords) ? parsed.dailyRecords : [],
-      seenQuestionIds: Array.isArray(parsed.seenQuestionIds) ? parsed.seenQuestionIds : [],
-      theme: parsed.theme === 'light' ? 'light' : 'dark',
-      language:
-        parsed.language === 'tamil' || parsed.language === 'simple_english'
-          ? parsed.language
-          : 'english',
-    };
-  } catch {
-    return {
-      documents: [],
-      attempts: [],
-      flashcardSets: [],
-      activities: [],
-      dailyRecords: [],
-      seenQuestionIds: [],
-      theme: 'dark',
-      language: 'english',
-    };
-  }
+export function emptyGuestSnapshot(): GuestSnapshot {
+  return {
+    documents: [],
+    attempts: [],
+    flashcardSets: [],
+    activities: [],
+    dailyRecords: [],
+    seenQuestionIds: [],
+    theme: 'dark',
+    language: 'english',
+    profile: defaultGuestProfile(),
+    cachedProfile: null,
+  };
 }
 
-export function saveGuestSnapshot(snapshot: GuestSnapshot): void {
+export function loadGuestSnapshot(key: string = GUEST_STORAGE_KEY): GuestSnapshot {
+  const parsed = parseVersioned(defaultStorage()?.getItem(key) ?? null);
+  if (!parsed) return emptyGuestSnapshot();
+  const p = parsed.data;
+  const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+  return {
+    documents: arr<StudyDocument>(p.documents),
+    attempts: arr<QuizAttempt>(p.attempts),
+    flashcardSets: arr<FlashcardSet>(p.flashcardSets),
+    activities: arr<ActivityEntry>(p.activities),
+    dailyRecords: arr<DailyChallengeRecord>(p.dailyRecords),
+    seenQuestionIds: arr<string>(p.seenQuestionIds).filter(
+      (x) => typeof x === 'string'
+    ),
+    theme: p.theme === 'light' ? 'light' : 'dark',
+    language:
+      p.language === 'tamil' || p.language === 'simple_english'
+        ? p.language
+        : 'english',
+    profile: parseGuestProfile(p.profile),
+    cachedProfile:
+      p.cachedProfile && typeof p.cachedProfile === 'object'
+        ? (p.cachedProfile as UserProfile)
+        : null,
+  };
+}
+
+interface DocPrune {
+  maxDocs: number;
+  chunkDocs: number;
+  maxChunks: number;
+  chunkTextCap: number;
+  summaryCap: number;
+  maxMessages: number;
+}
+
+/** Compact documents for local storage: metadata/summaries/chat for many
+ *  docs, chunk text (the quota hog) only for the most recent few. */
+function compactDocuments(docs: StudyDocument[], prune: DocPrune): StudyDocument[] {
+  return docs.slice(0, prune.maxDocs).map((d, i) => ({
+    ...d,
+    previewText: (d.previewText || '').slice(0, 2000),
+    chunks:
+      i < prune.chunkDocs
+        ? (d.chunks || []).slice(0, prune.maxChunks).map((c) => ({
+            ...c,
+            text: (c.text || '').slice(0, prune.chunkTextCap),
+            embedding: undefined,
+          }))
+        : [],
+    summaries: Object.fromEntries(
+      Object.entries(d.summaries || {}).map(([k, v]) => [
+        k,
+        { ...v, content: (v.content || '').slice(0, prune.summaryCap) },
+      ])
+    ),
+    messages: (d.messages || []).slice(-prune.maxMessages).map((m) => ({
+      ...m,
+      content: (m.content || '').slice(0, 8000),
+    })),
+  }));
+}
+
+/**
+ * Persist a snapshot with quota-tiered pruning. Returns the tier written
+ * (0 = full fidelity) or -1 if storage is unavailable/full at every tier.
+ * Previously a single QuotaExceededError silently dropped the whole save.
+ */
+export function saveGuestSnapshot(
+  snapshot: GuestSnapshot,
+  key: string = GUEST_STORAGE_KEY
+): number {
+  const tiers: Array<() => unknown> = [
+    () =>
+      wrapVersioned({
+        ...snapshot,
+        documents: compactDocuments(snapshot.documents, {
+          maxDocs: 25, chunkDocs: 10, maxChunks: 40,
+          chunkTextCap: 12000, summaryCap: 30000, maxMessages: 60,
+        }),
+        attempts: snapshot.attempts.slice(0, 200),
+        activities: snapshot.activities.slice(0, 80),
+      }),
+    () =>
+      wrapVersioned({
+        ...snapshot,
+        documents: compactDocuments(snapshot.documents, {
+          maxDocs: 15, chunkDocs: 5, maxChunks: 20,
+          chunkTextCap: 3000, summaryCap: 8000, maxMessages: 30,
+        }),
+        attempts: snapshot.attempts.slice(0, 120),
+        activities: snapshot.activities.slice(0, 40),
+        flashcardSets: snapshot.flashcardSets.slice(0, 30),
+      }),
+    // Metadata-only documents: library, XP, flashcards and settings still
+    // survive even when chunk text cannot fit.
+    () =>
+      wrapVersioned({
+        ...snapshot,
+        documents: compactDocuments(snapshot.documents, {
+          maxDocs: 25, chunkDocs: 0, maxChunks: 0,
+          chunkTextCap: 0, summaryCap: 2000, maxMessages: 10,
+        }),
+        attempts: snapshot.attempts.slice(0, 100),
+        activities: snapshot.activities.slice(0, 20),
+        flashcardSets: snapshot.flashcardSets.slice(0, 20),
+      }),
+    () =>
+      wrapVersioned({
+        ...emptyGuestSnapshot(),
+        attempts: snapshot.attempts.slice(0, 60),
+        dailyRecords: snapshot.dailyRecords.slice(0, 60),
+        seenQuestionIds: snapshot.seenQuestionIds.slice(0, 500),
+        theme: snapshot.theme,
+        language: snapshot.language,
+        profile: snapshot.profile,
+        cachedProfile: snapshot.cachedProfile ?? null,
+      }),
+  ];
+  return writeWithQuotaFallback(defaultStorage(), key, tiers);
+}
+
+export function clearStoredSnapshot(key: string): void {
   try {
-    // Strip large embeddings before local caching to stay well under storage quota
-    const compactDocs = snapshot.documents.slice(0, 12).map((d) => ({
-      ...d,
-      chunks: d.chunks.slice(0, 30).map((c) => ({ ...c, embedding: undefined })),
-    }));
-    localStorage.setItem(
-      GUEST_STORAGE_KEY,
-      JSON.stringify({ ...snapshot, documents: compactDocs })
-    );
+    defaultStorage()?.removeItem(key);
   } catch {
-    // Ignore storage quota errors cleanly
+    // ignore
   }
 }
 

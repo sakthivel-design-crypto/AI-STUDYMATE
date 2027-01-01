@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "app.studymate.twa",
+    "sha256_cert_fingerprints": ["1E:BB:95:21:67:19:20:70:02:7B:BA:DA:80:8E:33:04:54:B4:B8:C4:1F:99:26:E7:AC:FF:70:DE:21:F7:88:7C"]
+  }
+}]

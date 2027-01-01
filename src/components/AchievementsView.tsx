@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { SectionScene } from './SectionScene';
 import { Award, BookOpen, Compass, Flame, Lock, Star, Target, Trophy, Zap } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { BADGES, LEVELS } from '../utils/gamification';
-import { DailyChallengeView, LeaderboardView } from './DailyAndLeaderboardViews';
 import type { BadgeDefinition } from '../types';
 
 function BadgeIcon({ icon, className }: { icon: BadgeDefinition['icon']; className?: string }) {
@@ -18,49 +18,29 @@ function BadgeIcon({ icon, className }: { icon: BadgeDefinition['icon']; classNa
   }
 }
 
-export const AchievementsView: React.FC<{ initialTab?: 'badges' | 'daily' | 'leaderboard' }> = ({
-  initialTab = 'badges',
-}) => {
+export const AchievementsView: React.FC<{ initialTab?: 'badges' | 'daily' | 'leaderboard' }> = () => {
+  /* v17: Daily Challenge + Leaderboard blocks removed from inside
+     Achievements (they remain their own views elsewhere). The
+     initialTab prop is kept in the type for caller compatibility
+     and intentionally ignored — badges always show. */
   const { stats } = useApp();
-  const [tab, setTab] = useState<'badges' | 'daily' | 'leaderboard'>(initialTab);
   const unlockedSet = new Set(stats.unlockedBadges);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="section-banner card-3d rounded-3xl p-5 sm:p-6">
+        <SectionScene view="achievements" />
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-            Achievements &amp; Challenges
+          <h1 className="type-h1 font-display font-bold text-white">
+            Achievements
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Track unlocked badges, 10-level progression, daily streaks, and opt-in community rankings.
+          <p className="mt-1 type-body text-white/85">
+            Track unlocked badges ({unlockedSet.size}/{BADGES.length}) and your 10-level progression.
           </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-fit">
-          {[
-            { id: 'badges' as const, label: `Badges (${unlockedSet.size}/${BADGES.length})` },
-            { id: 'daily' as const, label: 'Daily Challenge' },
-            { id: 'leaderboard' as const, label: 'Leaderboard' },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors ${
-                tab === t.id ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
         </div>
       </div>
 
-      {tab === 'daily' && <DailyChallengeView />}
-      {tab === 'leaderboard' && <LeaderboardView />}
-
-      {tab === 'badges' && (
-        <div className="space-y-8">
+      <div className="space-y-8">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {BADGES.map((badge) => {
               const unlocked = unlockedSet.has(badge.id);
@@ -69,15 +49,15 @@ export const AchievementsView: React.FC<{ initialTab?: 'badges' | 'daily' | 'lea
                   key={badge.id}
                   className={`card-3d rounded-2xl border p-4 ${
                     unlocked
-                      ? 'border-[#87CEEB]/70 bg-white dark:bg-slate-900'
-                      : 'border-slate-200/80 dark:border-slate-800 bg-white/45 dark:bg-[#0B1B2E]/45 backdrop-blur-md opacity-80'
+                      ? 'border-amber-400/60 bg-white dark:bg-slate-900'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-white/45 dark:bg-[#0B1020]/45 backdrop-blur-md opacity-80'
                   }`}
                 >
                   <div className="flex items-center justify-between">
                     <div
-                      className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-transform ${
+                      className={`w-11 h-11 rounded-2xl flex items-center justify-center ${
                         unlocked
-                          ? 'badge-3d-unlocked glass-droplet text-[#0D78AD] dark:text-[#75CFF0]'
+                          ? 'badge-3d-unlocked text-amber-900'
                           : 'bg-slate-200/70 dark:bg-slate-800/80 text-slate-400'
                       }`}
                     >
@@ -87,15 +67,15 @@ export const AchievementsView: React.FC<{ initialTab?: 'badges' | 'daily' | 'lea
                       {unlocked ? 'Unlocked' : 'Locked'}
                     </span>
                   </div>
-                  <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">{badge.title}</h3>
+                  <h3 className="font-display mt-3 text-sm font-semibold text-slate-900 dark:text-white">{badge.title}</h3>
                   <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{badge.requirement}</p>
                 </div>
               );
             })}
           </div>
 
-          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-4">
+          <section className="card-theme card-3d rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white mb-4">
               10-Level Roadmap
             </h2>
             <ol className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -106,7 +86,7 @@ export const AchievementsView: React.FC<{ initialTab?: 'badges' | 'daily' | 'lea
                     key={lvl.level}
                     className={`flex items-center justify-between rounded-xl px-3.5 py-2.5 ${
                       lvl.level === stats.level
-                        ? 'bg-[#DDF3FF]/70 dark:bg-[#87CEEB]/15 text-[#1875AD] dark:text-[#87CEEB] font-bold'
+                        ? 'bg-[color:var(--accent-soft)] dark:bg-[color:var(--accent-soft)] theme-accent-text font-bold'
                         : reached
                         ? 'text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-950/50'
                         : 'text-slate-400 dark:text-slate-500'
@@ -119,8 +99,7 @@ export const AchievementsView: React.FC<{ initialTab?: 'badges' | 'daily' | 'lea
               })}
             </ol>
           </section>
-        </div>
-      )}
+      </div>
     </div>
   );
 };

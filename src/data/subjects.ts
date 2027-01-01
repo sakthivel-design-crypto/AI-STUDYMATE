@@ -11,13 +11,13 @@ export const SUBJECT_CATEGORIES: SubjectCategory[] = [
     id: 'cs_tech',
     name: 'Computer & Technology',
     description: 'Master algorithms, AI, systems, security, and cloud engineering.',
-    imageUrl: '/src/assets/images/subject_3d_cs_1798620440140.jpg',
+    imageUrl: '/src/assets/images/subject_cs_ai_1798216543809.jpg',
   },
   {
     id: 'mathematics',
     name: 'Mathematics',
     description: 'Build rigor across algebra, calculus, statistics, and reasoning.',
-    imageUrl: '/src/assets/images/subject_3d_math_1798620439203.jpg',
+    imageUrl: '/src/assets/images/subject_math_geometry_1798216542211.jpg',
   },
   {
     id: 'languages',

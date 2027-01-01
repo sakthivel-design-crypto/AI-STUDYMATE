@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { SectionScene } from './SectionScene';
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -15,9 +16,9 @@ import type { Assignment, AssignmentSubmission, SubmissionStatus } from '../type
 
 const STATUS_META: Record<SubmissionStatus, { label: string; style: string }> = {
   upcoming: { label: 'Upcoming', style: 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300' },
-  available: { label: 'Available', style: 'bg-[#DDF3FF] dark:bg-[#87CEEB]/20 text-[#1875AD] dark:text-[#87CEEB]' },
+  available: { label: 'Available', style: 'theme-chip' },
   in_progress: { label: 'In Progress', style: 'bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300' },
-  submitted: { label: 'Submitted', style: 'bg-blue-100 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300' },
+  submitted: { label: 'Submitted', style: 'theme-chip' },
   under_review: { label: 'Under Review', style: 'bg-indigo-100 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300' },
   evaluated: { label: 'Evaluated', style: 'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300' },
   returned: { label: 'Returned', style: 'bg-purple-100 dark:bg-purple-950/40 text-purple-800 dark:text-purple-300' },
@@ -37,10 +38,11 @@ export const AssignmentsView: React.FC = () => {
     saveSubmissionItem,
     setView,
     notify,
+      displayName,
   } = useApp();
 
   const uid = user?.uid || 'guest';
-  const studentName = profile?.displayName || user?.displayName || 'Student';
+  const studentName = displayName || 'Student';
 
   const [joinCode, setJoinCode] = useState('');
   const [joining, setJoining] = useState(false);
@@ -169,18 +171,18 @@ export const AssignmentsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveAssignment(null)}
-          className="text-xs font-semibold text-[#1875AD] dark:text-[#87CEEB] hover:underline"
+          className="text-xs font-semibold theme-accent-text hover:underline"
         >
           ← Back to Assignments
         </button>
 
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+        <div className="card-theme card-3d rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold text-[#1875AD] dark:text-[#87CEEB]">
+              <p className="text-xs font-semibold theme-accent-text">
                 {activeAssignment.className} · {activeAssignment.subject}
               </p>
-              <h1 className="mt-1 font-display text-2xl font-bold text-slate-900 dark:text-white">
+              <h1 className="type-h1 mt-1 font-display font-bold theme-heading">
                 {activeAssignment.title}
               </h1>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -191,7 +193,7 @@ export const AssignmentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setView('evaluation')}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white"
               >
                 <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                 View Result: {relEval.totalAwarded}/{relEval.totalMax}
@@ -215,7 +217,7 @@ export const AssignmentsView: React.FC = () => {
           {/* Per-question structured inputs if available */}
           {key && key.questions.length > 0 && (
             <div className="space-y-4">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Questions ({key.questions.length})
               </h2>
               {key.questions.map((q) => (
@@ -250,7 +252,7 @@ export const AssignmentsView: React.FC = () => {
               placeholder="Write your full answer here, or upload your scanned/typed answer sheet PDF below…"
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3.5 text-sm"
             />
-            <label className="inline-flex items-center gap-2 rounded-xl border border-dashed border-[#87CEEB] bg-[#F8FCFF] dark:bg-slate-950 px-4 py-2.5 text-xs font-semibold text-[#1875AD] dark:text-[#87CEEB] cursor-pointer">
+            <label className="inline-flex items-center gap-2 rounded-xl border border-dashed border-[color:color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color:var(--accent-soft)] dark:bg-slate-950 px-4 py-2.5 text-xs font-semibold theme-accent-text cursor-pointer">
               <Upload className="w-4 h-4" aria-hidden="true" />
               {attachName ? `Attached: ${attachName}` : 'Upload Answer Sheet PDF'}
               <input type="file" accept="application/pdf" onChange={handleAnswerPdf} className="hidden" />
@@ -264,14 +266,14 @@ export const AssignmentsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => persistSubmission('in_progress')}
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-5 text-xs font-semibold"
+                    className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 px-5 text-xs font-semibold"
                   >
                     Save Draft
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmSubmit(true)}
-                    className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-blue-600 px-6 text-xs font-semibold text-white hover:bg-blue-700"
+                    className="min-h-[44px] inline-flex items-center gap-2 rounded-xl btn-theme px-6 text-xs font-semibold text-white"
                   >
                     <Send className="w-3.5 h-3.5" aria-hidden="true" />
                     {existing?.status === 'submitted' ? 'Resubmit Assignment' : 'Submit Assignment'}
@@ -286,14 +288,14 @@ export const AssignmentsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setConfirmSubmit(false)}
-                      className="min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold"
+                      className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       onClick={() => persistSubmission('submitted')}
-                      className="min-h-[36px] rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white"
+                      className="min-h-[44px] rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white"
                     >
                       Confirm &amp; Submit
                     </button>
@@ -309,16 +311,17 @@ export const AssignmentsView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="section-banner card-3d rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <SectionScene view="assignments" />
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+          <h1 className="type-h1 font-display font-bold text-white">
             Assignments Centre
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          <p className="mt-1 type-body text-white/85">
             Join classes with your teacher&apos;s code, submit written or PDF answers, and track every status in real time.
           </p>
         </div>
-        <span className="text-xs text-slate-500 dark:text-slate-400">
+        <span className="text-xs font-semibold text-white/85">
           {classes.length} class{classes.length === 1 ? '' : 'es'} joined
         </span>
       </div>
@@ -326,10 +329,10 @@ export const AssignmentsView: React.FC = () => {
       {/* Join Class Form */}
       <form
         onSubmit={handleJoin}
-        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center"
+        className="card-theme card-3d rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center"
       >
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 shrink-0">
-          <KeyRound className="w-4 h-4 text-[#1875AD] dark:text-[#87CEEB]" aria-hidden="true" />
+          <KeyRound className="w-4 h-4 theme-accent-text" aria-hidden="true" />
           Join a Class
         </div>
         <input
@@ -338,12 +341,12 @@ export const AssignmentsView: React.FC = () => {
           value={joinCode}
           onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
           placeholder="Enter 6-char code (e.g. PHY24A)"
-          className="flex-1 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm font-mono uppercase"
+          className="flex-1 min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm font-mono uppercase"
         />
         <button
           type="submit"
           disabled={joining || !joinCode.trim()}
-          className="min-h-[40px] rounded-xl bg-blue-600 px-5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+          className="min-h-[44px] rounded-xl btn-theme px-5 text-xs font-semibold text-white disabled:opacity-50"
         >
           {joining ? 'Joining…' : 'Join Class'}
         </button>
@@ -356,9 +359,9 @@ export const AssignmentsView: React.FC = () => {
             key={st}
             type="button"
             onClick={() => setFilter(st)}
-            className={`min-h-[32px] rounded-xl px-3 text-[11px] font-semibold capitalize transition-colors ${
+            className={`min-h-[44px] rounded-xl px-3 text-[11px] font-semibold capitalize transition-colors ${
               filter === st
-                ? 'bg-[#1875AD] text-white'
+                ? 'btn-theme text-white'
                 : 'bg-white/75 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
             }`}
           >
@@ -369,7 +372,7 @@ export const AssignmentsView: React.FC = () => {
 
       {/* Assignment List */}
       {visibleAssignments.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
+        <div className="card-theme card-3d rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
           <ClipboardCheck className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" aria-hidden="true" />
           <p className="text-sm font-semibold text-slate-900 dark:text-white">
             No assignments match this view
@@ -385,7 +388,7 @@ export const AssignmentsView: React.FC = () => {
             return (
               <div
                 key={assignment.id}
-                className="card-3d rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4"
+                className="card-theme card-3d card-3d rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
@@ -422,7 +425,7 @@ export const AssignmentsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openAssignment(assignment, submission)}
-                    className="min-h-[36px] rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700"
+                    className="min-h-[44px] rounded-xl btn-theme px-4 text-xs font-semibold text-white"
                   >
                     {releasedEval ? 'View Submission' : submission ? 'Open / Update' : 'Start Assignment'}
                   </button>
