@@ -7,12 +7,12 @@ import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import { extractYouTubeTranscript, TranscriptExtractionError } from './server/youtubeTranscript.js';
 import {
-  classifyPublicVideoProbes,
   decideVideoNotesFallback,
-  type PublicVideoProbe,
   type PublicVideoStatus,
 } from './src/utils/youtubeFallback.js';
+import { SUMMARY_MODE_PROMPTS, LANGUAGE_INSTRUCTIONS, chunkSchema, summarizeReqSchema, chatReqSchema, ocrReqSchema, embedReqSchema, quizReqSchema, flashcardsReqSchema, youtubeTranscriptReqSchema, youtubeContentReqSchema, tutorReqSchema, parseAnswerKeyReqSchema, evaluateReqSchema } from './server/schemas.js';
 import { registerImportantQARoute } from './server/importantQA.js';
+import { parseSafeYouTubeId, detectServerSpokenLanguage, parseTimestampedTextToSegments, extractDirectPublicAudioStream, fetchBoundedAudioBuffer, fetchYouTubePublicMeta, transcribeAudioBufferWithGemini, extractGoogleSearchReferences, parseTaggedAnswerBlocks, resolveYouTubeLanguageRule, type YouTubePublicMeta } from './server/youtubeHelpers.js';
 import { buildLocalTutorFallback, isUsableTutorAnswer, parseTutorReply } from './src/services/aiClient.js';
 
 // Load .env.local first (documented local setup), then .env as fallback.
@@ -199,147 +199,6 @@ function getAIClient(res: Response): GoogleGenAI | null {
   }
   return ai;
 }
-
-const SUMMARY_MODE_PROMPTS: Record<string, string> = {
-  quick: 'Provide a crisp Quick Summary in 5-7 high-impact bullet points capturing only the core ideas from the source.',
-  short: 'Provide a clear Short Summary (around 150-220 words) organized into 2 concise paragraphs.',
-  detailed: 'Provide a thorough Detailed Summary with structured headings and clear explanations of every major section found in the document.',
-  chapter: 'Provide a Chapter-wise / Section-wise Summary preserving the document order and referencing page numbers where present.',
-  topic: 'Provide a Topic-wise Summary grouping concepts logically by theme with concise explanations and page references.',
-  exam: 'Provide Exam Preparation Notes focusing on high-yield concepts, likely exam questions, memory hooks, and structured takeaways.',
-  points: 'Extract a numbered list of Important Points directly supported by the document text (include page references).',
-  definitions: 'Extract Key Definitions from the document as clean "Term: Definition (p. X)" entries. Only include terms actually defined or explained in the text.',
-  pros_cons: 'Extract Advantages and Disadvantages (or strengths and limitations) explicitly discussed in the document. If none are discussed, state that clearly without inventing content.',
-  formulas: 'Extract Important Formulas, equations, laws, or core rules present in the document with brief explanations of variables. If none exist in the text, state that clearly.',
-  conclusion: 'Provide a clear Conclusion synthesizing the document’s primary findings, implications, and takeaways.',
-  revision: 'Create rapid Revision Notes designed for last-minute review: bold key terms, concise takeaways, and 3 self-check questions based only on the text.',
-};
-
-const LANGUAGE_INSTRUCTIONS: Record<string, string> = {
-  english: 'Write in clear, polished academic English.',
-  tamil: 'Write the summary clearly in Tamil (தமிழ்), keeping universal technical terms, formulas, and English acronyms in parentheses where helpful for students.',
-  simple_english: 'Write in Simple English using short sentences, plain everyday words, and brief analogies that a beginner student can immediately grasp.',
-};
-
-const chunkSchema = z.object({
-  pageStart: z.number().int().min(1).max(5000),
-  pageEnd: z.number().int().min(1).max(5000),
-  text: z.string().min(1).max(16000),
-});
-
-const summarizeReqSchema = z.object({
-  docHash: z.string().min(4).max(128),
-  fileName: z.string().min(1).max(200),
-  mode: z.enum([
-    'quick', 'short', 'detailed', 'chapter', 'topic', 'exam',
-    'points', 'definitions', 'pros_cons', 'formulas', 'conclusion', 'revision',
-  ]),
-  language: z.enum(['english', 'tamil', 'simple_english']),
-  chunks: z.array(chunkSchema).min(1).max(40),
-  forceRegenerate: z.boolean().optional(),
-});
-
-const chatReqSchema = z.object({
-  fileName: z.string().min(1).max(200),
-  question: z.string().min(1).max(2000),
-  style: z.enum(['simple', 'detailed', 'exam']).default('detailed'),
-  history: z
-    .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(4000) }))
-    .max(12)
-    .optional(),
-  relevantChunks: z.array(chunkSchema).min(1).max(8),
-});
-
-const ocrReqSchema = z.object({
-  pageNumber: z.number().int().min(1).max(5000),
-  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']).default('image/png'),
-  imageBase64: z.string().min(100).max(12_000_000),
-});
-
-const embedReqSchema = z.object({
-  texts: z.array(z.string().min(1).max(8000)).min(1).max(24),
-});
-
-const quizReqSchema = z.object({
-  subjectName: z.string().min(1).max(100),
-  topic: z.string().min(1).max(120),
-  difficulty: z.enum(['beginner', 'intermediate', 'advanced', 'expert']),
-  count: z.number().int().min(1).max(15),
-  questionTypes: z
-    .array(z.enum(['mcq', 'true_false', 'fill_blank', 'match', 'short_answer', 'numerical']))
-    .min(1)
-    .max(6),
-  excludePrompts: z.array(z.string().max(300)).max(60).optional(),
-  documentExcerpt: z.string().max(12000).optional(),
-});
-
-const flashcardsReqSchema = z.object({
-  title: z.string().min(1).max(140),
-  sourceText: z.string().min(20).max(20000),
-  count: z.number().int().min(3).max(20).default(8),
-});
-
-const youtubeTranscriptReqSchema = z.object({
-  url: z.string().min(5).max(400),
-  preferredLang: z.enum(['auto', 'en', 'ta', 'hi']).default('auto'),
-});
-
-const youtubeContentReqSchema = z.object({
-  title: z.string().min(1).max(200),
-  mode: z.enum([
-    'complete_summary',
-    'short_notes',
-    'detailed_notes',
-    'topic_explanation',
-    'key_points',
-    'definitions',
-    'important_concepts',
-    'qa',
-    'revision_notes',
-    'timestamp_outline',
-  ]),
-  language: z.enum(['english', 'tamil', 'simple_english']).default('english'),
-  segments: z
-    .array(
-      z.object({
-        startSec: z.number().min(0).max(86400),
-        durationSec: z.number().min(0).max(3600).default(5),
-        text: z.string().min(1).max(1000),
-      })
-    )
-    .min(1)
-    .max(600),
-});
-
-const tutorReqSchema = z.object({
-  question: z.string().min(1).max(2500),
-  mode: z
-    .enum(['simple', 'detailed', 'exam', 'beginner', 'step_by_step', 'revision'])
-    .default('detailed'),
-  language: z.enum(['english', 'tamil', 'simple_english']).default('english'),
-  hintsFirst: z.boolean().default(false),
-  history: z
-    .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(4000) }))
-    .max(16)
-    .optional(),
-  documentName: z.string().max(200).optional(),
-  documentChunks: z.array(chunkSchema).max(8).optional(),
-});
-
-const parseAnswerKeyReqSchema = z.object({
-  rawText: z.string().min(10).max(35000),
-  assignmentTitle: z.string().min(1).max(200),
-});
-
-const evaluateReqSchema = z.object({
-  assignmentTitle: z.string().min(1).max(200),
-  questionPrompt: z.string().min(1).max(3000),
-  expectedAnswer: z.string().min(1).max(6000),
-  markingCriteria: z.string().max(3000).optional(),
-  partialMarkRules: z.string().max(2000).optional(),
-  studentAnswer: z.string().max(12000),
-  maxMarks: z.number().min(0.5).max(100),
-});
 
 const app = express();
 app.disable('x-powered-by');
@@ -657,387 +516,6 @@ app.post('/api/ai/flashcards', async (req: Request, res: Response) => {
   }
 });
 
-// --- YouTube Public Caption Transcript Helper (SSRF-safe) ---
-const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
-
-function parseSafeYouTubeId(input: string): string | null {
-  const trimmed = input.trim();
-  if (YT_ID_RE.test(trimmed)) return trimmed;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
-  } catch {
-    return null;
-  }
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
-  let id: string | null = null;
-  if (host === 'youtu.be') {
-    id = parsed.pathname.split('/').filter(Boolean)[0] || null;
-  } else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
-    if (parsed.pathname === '/watch') id = parsed.searchParams.get('v');
-    else if (
-      parsed.pathname.startsWith('/embed/') ||
-      parsed.pathname.startsWith('/shorts/') ||
-      parsed.pathname.startsWith('/live/')
-    ) {
-      id = parsed.pathname.split('/')[2] || null;
-    }
-  } else {
-    return null;
-  }
-  return id && YT_ID_RE.test(id) ? id : null;
-}
-
-function decodeHtmlEntities(str: string): string {
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-interface YouTubePublicMeta {
-  title?: string;
-  author?: string;
-  thumbnailUrl?: string;
-  /**
-   * 'public' = oEmbed/noembed returned a title; 'unavailable' = BOTH
-   * probes 404 (private/deleted OR region-blocked from this egress —
-   * Vel's kTDj0_pNCII does this while control videos return titles, so
-   * it is advisory only, never a hard gate); 'unknown' = ambiguous
-   * (401 embedding-disabled vs private, 5xx, network).
-   */
-  publicStatus: PublicVideoStatus;
-}
-
-async function probeOEmbedLike(
-  url: string,
-  signal: AbortSignal
-): Promise<{ meta: { title?: string; author?: string; thumbnailUrl?: string }; probe: PublicVideoProbe }> {
-  try {
-    const r = await fetch(url, { signal });
-    const json = (await r.json().catch(() => null)) as {
-      title?: string;
-      author_name?: string;
-      thumbnail_url?: string;
-      error?: string;
-    } | null;
-    const title = typeof json?.title === 'string' && json.title.trim() ? json.title.trim() : undefined;
-    return {
-      meta: {
-        title,
-        author: typeof json?.author_name === 'string' ? json.author_name.trim() : undefined,
-        thumbnailUrl: typeof json?.thumbnail_url === 'string' ? json.thumbnail_url : undefined,
-      },
-      probe: {
-        status: r.status,
-        hasTitle: Boolean(title),
-        error: typeof json?.error === 'string' ? json.error : undefined,
-      },
-    };
-  } catch {
-    return { meta: {}, probe: {} };
-  }
-}
-
-/**
- * Check whether a video is public via YouTube oEmbed AND noembed (in
- * parallel, short timeout, settled answers cached 30 min). Advisory
- * signal for the Gemini video-notes fallback + title/author metadata:
- * caption strategies misclassify captions-disabled public videos as
- * VIDEO_UNAVAILABLE, and both probes 404 for region-blocked videos
- * from datacenter egress, so neither may hard-stop the fallback.
- * Gemini (Google-side access) is the final arbiter; its failure on a
- * probe-unavailable video is negative-cached to protect quota.
- */
-async function fetchYouTubePublicMeta(videoId: string): Promise<YouTubePublicMeta> {
-  const cacheKey = `ytmeta:${videoId}`;
-  const cached = getTimedCache<YouTubePublicMeta>(transcriptCache, cacheKey);
-  if (cached) return cached;
-  const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const [oembed, noembed] = await Promise.all([
-    probeOEmbedLike(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
-      AbortSignal.timeout(5000)
-    ),
-    probeOEmbedLike(
-      `https://noembed.com/embed?url=${encodeURIComponent(watchUrl)}`,
-      AbortSignal.timeout(5000)
-    ),
-  ]);
-  const meta: YouTubePublicMeta = {
-    title: oembed.meta.title || noembed.meta.title,
-    author: oembed.meta.author || noembed.meta.author,
-    thumbnailUrl: oembed.meta.thumbnailUrl || noembed.meta.thumbnailUrl,
-    publicStatus: classifyPublicVideoProbes(oembed.probe, noembed.probe),
-  };
-  // Cache only settled answers; 'unknown' may be a transient probe
-  // failure and should be re-checked on the next Process click.
-  if (meta.publicStatus !== 'unknown') {
-    setTimedCache(transcriptCache, cacheKey, meta, TRANSCRIPT_CACHE_TTL_MS, 100);
-  }
-  return meta;
-}
-
-function detectServerSpokenLanguage(text: string, hintCode?: string): {
-  detectedLanguage: 'tamil' | 'english' | 'other';
-  languageOption: 'tamil' | 'english';
-  languageCode: string;
-  languageLabel: string;
-} {
-  const sample = text.slice(0, 8000);
-  const tamilCount = (sample.match(/[\u0B80-\u0BFF]/g) || []).length;
-  const latinCount = (sample.match(/[A-Za-z]/g) || []).length;
-  const code = (hintCode || '').toLowerCase().split('-')[0];
-
-  if (tamilCount >= 12 || (tamilCount >= 4 && tamilCount >= latinCount * 0.25) || code === 'ta') {
-    return {
-      detectedLanguage: 'tamil',
-      languageOption: 'tamil',
-      languageCode: 'ta',
-      languageLabel: 'Tamil (தமிழ்)',
-    };
-  }
-
-  const scriptMap: Array<{ re: RegExp; code: string; label: string }> = [
-    { re: /[\u0900-\u097F]/g, code: 'hi', label: 'Hindi' },
-    { re: /[\u0C00-\u0C7F]/g, code: 'te', label: 'Telugu' },
-    { re: /[\u0D00-\u0D7F]/g, code: 'ml', label: 'Malayalam' },
-    { re: /[\u0C80-\u0CFF]/g, code: 'kn', label: 'Kannada' },
-    { re: /[\u0600-\u06FF]/g, code: 'ar', label: 'Arabic' },
-  ];
-  for (const s of scriptMap) {
-    if ((sample.match(s.re) || []).length >= 15) {
-      return {
-        detectedLanguage: 'other',
-        languageOption: 'english',
-        languageCode: s.code,
-        languageLabel: s.label,
-      };
-    }
-  }
-
-  if (code && code !== 'en' && code !== 'auto') {
-    return {
-      detectedLanguage: 'other',
-      languageOption: 'english',
-      languageCode: code,
-      languageLabel: code.toUpperCase(),
-    };
-  }
-
-  return {
-    detectedLanguage: 'english',
-    languageOption: 'english',
-    languageCode: 'en',
-    languageLabel: 'English',
-  };
-}
-
-function parseTimestampedTextToSegments(rawText: string): Array<{ startSec: number; durationSec: number; text: string; speaker?: string }> {
-  const lines = rawText
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const segs: Array<{ startSec: number; durationSec: number; text: string; speaker?: string }> = [];
-  const tsRe = /^\[?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\]?\s*[-–—]?\s*(.+)$/;
-  let running = 0;
-
-  for (const line of lines) {
-    const m = line.match(tsRe);
-    if (m) {
-      const h = m[1] ? Number(m[1]) : 0;
-      const min = Number(m[2]);
-      const sec = Number(m[3]);
-      const startSec = h * 3600 + min * 60 + sec;
-      const content = m[4].trim();
-      const spkMatch = content.match(/^([A-Z][A-Za-z0-9 .]{1,26}):\s+(.+)$/);
-      if (content) {
-        segs.push({
-          startSec,
-          durationSec: 12,
-          ...(spkMatch ? { speaker: spkMatch[1].trim(), text: spkMatch[2].trim() } : { text: content }),
-        });
-        running = startSec + 12;
-      }
-    } else {
-      const spkMatch = line.match(/^([A-Z][A-Za-z0-9 .]{1,26}):\s+(.+)$/);
-      segs.push({
-        startSec: running,
-        durationSec: 12,
-        ...(spkMatch ? { speaker: spkMatch[1].trim(), text: spkMatch[2].trim() } : { text: line }),
-      });
-      running += 12;
-    }
-  }
-  return segs;
-}
-
-function extractJsonArrayAfterKey(source: string, keyLiteral: string): unknown[] | null {
-  const keyIdx = source.indexOf(keyLiteral);
-  if (keyIdx === -1) return null;
-  const startBracket = source.indexOf('[', keyIdx + keyLiteral.length);
-  if (startBracket === -1) return null;
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = startBracket; i < source.length && i < startBracket + 250000; i += 1) {
-    const ch = source[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '[') {
-      depth += 1;
-    } else if (ch === ']') {
-      depth -= 1;
-      if (depth === 0) {
-        try {
-          const parsed = JSON.parse(source.slice(startBracket, i + 1));
-          return Array.isArray(parsed) ? parsed : null;
-        } catch {
-          return null;
-        }
-      }
-    }
-  }
-  return null;
-}
-
-function isAllowedGoogleVideoUrl(rawUrl: string): URL | null {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return null;
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'googlevideo.com' || host.endsWith('.googlevideo.com')) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-interface DirectAudioCandidate {
-  url: string;
-  mimeType: string;
-  contentLength: number;
-}
-
-/**
- * Inspects public player adaptiveFormats ONLY for direct, unencrypted HTTPS audio URLs
- * without bypassing signatureCipher, n-param obfuscation, or DRM.
- */
-function extractDirectPublicAudioStream(html: string): DirectAudioCandidate | null {
-  const formats = extractJsonArrayAfterKey(html, '"adaptiveFormats":') as
-    | Array<{ url?: string; mimeType?: string; contentLength?: string; signatureCipher?: string }>
-    | null;
-  if (!formats || formats.length === 0) return null;
-
-  const MAX_AUDIO_BYTES = 16 * 1024 * 1024;
-  const candidates: DirectAudioCandidate[] = [];
-
-  for (const fmt of formats) {
-    if (!fmt || typeof fmt.url !== 'string' || fmt.signatureCipher) continue;
-    const rawMime = typeof fmt.mimeType === 'string' ? fmt.mimeType.split(';')[0].trim().toLowerCase() : '';
-    if (rawMime !== 'audio/mp4' && rawMime !== 'audio/webm') continue;
-    const safeUrl = isAllowedGoogleVideoUrl(fmt.url);
-    if (!safeUrl) continue;
-    const len = fmt.contentLength ? Number(fmt.contentLength) || 0 : 0;
-    if (len > MAX_AUDIO_BYTES) continue;
-    candidates.push({ url: safeUrl.toString(), mimeType: rawMime, contentLength: len });
-  }
-
-  if (candidates.length === 0) return null;
-  // Prefer smallest valid audio stream (preferring audio/mp4 or webm under 16MB) for speed
-  candidates.sort((a, b) => (a.contentLength || 99_999_999) - (b.contentLength || 99_999_999));
-  return candidates[0];
-}
-
-async function fetchBoundedAudioBuffer(url: string, signal: AbortSignal, maxBytes = 16 * 1024 * 1024): Promise<Buffer | null> {
-  const res = await fetch(url, {
-    signal,
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AIStudyMate/1.0)' },
-  }).catch(() => null);
-  if (!res || !res.ok || !res.body) return null;
-
-  const declared = Number(res.headers.get('content-length') || 0);
-  if (declared > maxBytes) return null;
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => undefined);
-          return null;
-        }
-        chunks.push(value);
-      }
-    }
-  } catch {
-    return null;
-  }
-  if (total < 1024) return null;
-  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
-}
-
-async function transcribeAudioBufferWithGemini(
-  audioBase64: string,
-  mimeType: string
-): Promise<Array<{ startSec: number; durationSec: number; text: string; speaker?: string }> | null> {
-  if (!audioAi) return null;
-  const interaction = await withTimeout(
-    audioAi.interactions.create(
-      {
-        model: 'gemini-3.5-transcribe',
-        input: [
-          {
-            type: 'audio',
-            data: audioBase64,
-            mime_type: mimeType,
-          },
-          {
-            type: 'text',
-            text: [
-              'Transcribe ALL spoken content in this audio verbatim in the EXACT original spoken language.',
-              'CRITICAL RULES:',
-              '- If spoken in Tamil, write strictly in Tamil Unicode script (தமிழ்). Do NOT translate into English.',
-              '- If spoken in English, write strictly in English.',
-              '- If spoken in another language, write strictly in that original spoken language.',
-              '- Never summarize, paraphrase, translate, or fabricate missing parts.',
-              '- Preserve exact sentence order and prefix natural speaker turns or sections with [MM:SS] timestamps on separate lines.',
-            ].join('\n'),
-          },
-        ],
-        store: false,
-      },
-      NO_SDK_RETRY
-    ),
-    60000
-  );
-  const rawTranscript = (interaction.output_text ?? '').trim();
-  if (!rawTranscript) return null;
-  const segs = parseTimestampedTextToSegments(rawTranscript);
-  return segs.length > 0 ? segs : null;
-}
-
 app.post('/api/youtube/transcript', async (req: Request, res: Response) => {
   const parsed = youtubeTranscriptReqSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -1061,7 +539,7 @@ app.post('/api/youtube/transcript', async (req: Request, res: Response) => {
   }
 
   const fallbackThumb = `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
-  const oembedPromise = fetchYouTubePublicMeta(videoId).catch(
+  const oembedPromise = fetchYouTubePublicMeta(videoId, { getTimedCache, setTimedCache, transcriptCache, ttlMs: TRANSCRIPT_CACHE_TTL_MS }).catch(
     (): YouTubePublicMeta => ({ publicStatus: 'unknown' })
   );
 
@@ -1134,7 +612,8 @@ app.post('/api/youtube/transcript', async (req: Request, res: Response) => {
             if (audioBuffer) {
               const sttSegments = await transcribeAudioBufferWithGemini(
                 audioBuffer.toString('base64'),
-                audioCandidate.mimeType
+                audioCandidate.mimeType,
+                { audioAi, withTimeout, noSdkRetry: NO_SDK_RETRY }
               ).catch(() => null);
               if (sttSegments && sttSegments.length > 0) {
                 const fullText = sttSegments
@@ -1251,7 +730,7 @@ app.post('/api/youtube/video-notes', async (req: Request, res: Response) => {
   // lite call (deduped in-flight, success cached 6h above), and a
   // failure on a probe-unavailable video is negative-cached 30 min
   // below so re-clicking a deleted video cannot burn quota.
-  const oembedMeta = await fetchYouTubePublicMeta(videoId).catch(
+  const oembedMeta = await fetchYouTubePublicMeta(videoId, { getTimedCache, setTimedCache, transcriptCache, ttlMs: TRANSCRIPT_CACHE_TTL_MS }).catch(
     (): YouTubePublicMeta => ({ publicStatus: 'unknown' })
   );
   const failCacheKey = `aivideo-fail:${videoId}:${parsed.data.preferredLang}`;
@@ -1596,16 +1075,6 @@ app.post('/api/ai/stream', async (req: Request, res: Response) => {
 });
 
 // --- Separate YouTube Questions Generator ---
-function resolveYouTubeLanguageRule(language: 'english' | 'tamil' | 'simple_english', languageLabel?: string): string {
-  if (language === 'tamil') {
-    return 'Write EVERYTHING strictly in simple, clear Tamil (தமிழ்) matching a Tamil-medium student. Keep universal symbols/acronyms in parentheses only if helpful.';
-  }
-  if (languageLabel && languageLabel !== 'English' && languageLabel !== 'Tamil (தமிழ்)') {
-    return `Write EVERYTHING strictly in ${languageLabel} (the original language of the transcript) using clear, easy student-friendly wording.`;
-  }
-  return 'Write EVERYTHING strictly in clear, simple English that students can read effortlessly.';
-}
-
 const youtubeQuestionsReqSchema = z.object({
   title: z.string().min(1).max(200),
   language: z.enum(['english', 'tamil', 'simple_english']).default('english'),
@@ -1753,141 +1222,6 @@ const youtubeAnswersReqSchema = z.object({
     .min(1)
     .max(400),
 });
-
-function extractGoogleSearchReferences(interaction: unknown): Array<{ title: string; url: string }> {
-  const byUrl = new Map<string, string>();
-  const addRef = (rawUrl?: unknown, rawTitle?: unknown) => {
-    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
-    try {
-      const parsed = new URL(rawUrl.trim());
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
-      const cleanUrl = parsed.toString();
-      const title =
-        typeof rawTitle === 'string' && rawTitle.trim()
-          ? rawTitle.trim().slice(0, 140)
-          : parsed.hostname.replace(/^www\./, '');
-      if (!byUrl.has(cleanUrl)) {
-        byUrl.set(cleanUrl, title);
-      }
-    } catch {
-      // ignore invalid URL
-    }
-  };
-
-  const steps = (interaction as { steps?: Array<Record<string, unknown>> })?.steps ?? [];
-  for (const step of steps) {
-    if (step?.type === 'model_output' && Array.isArray(step.content)) {
-      for (const block of step.content as Array<Record<string, unknown>>) {
-        if (block?.type === 'text' && Array.isArray(block.annotations)) {
-          for (const ann of block.annotations as Array<Record<string, unknown>>) {
-            if (ann?.type === 'url_citation') {
-              addRef(ann.url, ann.title);
-            }
-          }
-        }
-      }
-    } else if (step?.type === 'google_search_result' && Array.isArray(step.result)) {
-      for (const item of step.result as Array<Record<string, unknown>>) {
-        addRef(item?.url, item?.title);
-      }
-    }
-  }
-
-  return Array.from(byUrl.entries()).map(([url, title]) => ({ title, url }));
-}
-
-function parseTaggedAnswerBlocks(
-  rawText: string,
-  questions: Array<{ number: number }>,
-  marks: 1 | 2 | 5 | 13 | 16
-): Array<{
-  number: number;
-  marks: 1 | 2 | 5 | 13 | 16;
-  answer: string;
-  explanation: string;
-  videoBasis?: string;
-  verifiedAdditions?: string;
-  corrections?: string;
-  diagramOrComparison?: string;
-  timestampSec?: number;
-  keywords: string[];
-}> {
-  const results: Array<{
-    number: number;
-    marks: 1 | 2 | 5 | 13 | 16;
-    answer: string;
-    explanation: string;
-    videoBasis?: string;
-    verifiedAdditions?: string;
-    corrections?: string;
-    diagramOrComparison?: string;
-    timestampSec?: number;
-    keywords: string[];
-  }> = [];
-
-  const itemRegex = /===ANSWER_ITEM\s+(\d+)===([\s\S]*?)===END_ITEM===/g;
-  const fieldTags = [
-    'NUMBER',
-    'ANSWER',
-    'EXPLANATION',
-    'VIDEO_BASIS',
-    'VERIFIED_ADDITIONS',
-    'CORRECTIONS',
-    'DIAGRAM_OR_COMPARISON',
-    'KEYWORDS',
-    'TIMESTAMP_SEC',
-  ];
-
-  const extractField = (body: string, tag: string): string => {
-    const idx = body.search(new RegExp(`^${tag}:`, 'm'));
-    if (idx === -1) return '';
-    const afterLabel = body.slice(idx + tag.length + 1);
-    const nextFieldRe = new RegExp(`\\n(?:${fieldTags.join('|')}):`, 'm');
-    const nextMatch = afterLabel.match(nextFieldRe);
-    const slice = nextMatch && typeof nextMatch.index === 'number'
-      ? afterLabel.slice(0, nextMatch.index)
-      : afterLabel;
-    return slice.trim();
-  };
-
-  let match: RegExpExecArray | null;
-  while ((match = itemRegex.exec(rawText)) !== null) {
-    const blockNum = Number(match[1]) || 0;
-    const body = match[2] || '';
-    const explicitNum = Number(extractField(body, 'NUMBER')) || blockNum || questions[results.length]?.number || results.length + 1;
-    const answer = extractField(body, 'ANSWER');
-    const explanation = extractField(body, 'EXPLANATION');
-    const videoBasis = extractField(body, 'VIDEO_BASIS');
-    const verifiedAdditions = extractField(body, 'VERIFIED_ADDITIONS');
-    const corrections = extractField(body, 'CORRECTIONS');
-    const diagramOrComparison = extractField(body, 'DIAGRAM_OR_COMPARISON');
-    const keywordsRaw = extractField(body, 'KEYWORDS');
-    const tsRaw = extractField(body, 'TIMESTAMP_SEC');
-    const tsNum = tsRaw && /^\d+$/.test(tsRaw.trim()) ? Number(tsRaw.trim()) : undefined;
-    const keywords = keywordsRaw
-      .split(/[,|\n]/)
-      .map((k) => k.replace(/^[-•*\s]+/, '').trim())
-      .filter(Boolean)
-      .slice(0, 6);
-
-    if (answer) {
-      results.push({
-        number: explicitNum,
-        marks,
-        answer,
-        explanation,
-        ...(videoBasis && !/^none$/i.test(videoBasis) ? { videoBasis } : {}),
-        ...(verifiedAdditions && !/^none$/i.test(verifiedAdditions) ? { verifiedAdditions } : {}),
-        ...(corrections && !/^none$/i.test(corrections) ? { corrections } : {}),
-        ...(diagramOrComparison && !/^none$/i.test(diagramOrComparison) ? { diagramOrComparison } : {}),
-        ...(typeof tsNum === 'number' ? { timestampSec: Math.max(0, Math.round(tsNum)) } : {}),
-        keywords,
-      });
-    }
-  }
-
-  return results;
-}
 
 app.post('/api/ai/youtube-answers', async (req: Request, res: Response) => {
   const client = getAIClient(res);
@@ -2354,7 +1688,7 @@ app.post('/api/ai/tutor', async (req: Request, res: Response) => {
 
   const baseOpts = {
     thinking: (mode === 'detailed' || mode === 'exam' || mode === 'step_by_step' ? 'low' : 'minimal') as 'low' | 'minimal',
-    maxTokens: mode === 'detailed' ? 1100 : 850,
+    maxTokens: language === 'tamil' ? 1800 : mode === 'detailed' ? 1100 : 1000,
     timeoutMs: 20000,
     includeHistory: true,
     docChars: 16000,
@@ -2370,7 +1704,7 @@ app.post('/api/ai/tutor', async (req: Request, res: Response) => {
       attempt({
         model: 'gemini-3.5-flash-lite',
         thinking: 'minimal',
-        maxTokens: 650,
+        maxTokens: language === 'tamil' ? 1400 : 800,
         timeoutMs: 13000,
         includeHistory: false,
         docChars: 6000,

@@ -90,7 +90,15 @@ export function evaluateObjectiveAnswer(
     .map(normalizeAnswerText)
     .filter(Boolean);
 
-  const isExact = candidates.includes(normStudent);
+  const stripLabel = (t: string) => t.replace(/^(?:option\s*)?[a-d]\s*[.)\]:-]\s*/i, '').replace(/^(?:answer|ans)\s*[:\-]\s*/i, '').trim();
+  const normStudentCore = stripLabel(normStudent);
+  const isExact = candidates.some((c) => {
+    const core = stripLabel(c);
+    const label = c.match(/^(?:option\s*)?([a-d])\s*[.)\]:-]/i)?.[1];
+    return normStudent === c || normStudentCore === core || (label !== undefined && normStudentCore === label) ||
+      (core.length >= 3 && (normStudentCore === core || normStudentCore.startsWith(core + ' ') || normStudentCore.endsWith(' ' + core) || normStudentCore.includes(' ' + core + ' '))) ||
+      (normStudentCore.length >= 3 && core.includes(normStudentCore) && question.type === 'mcq');
+  });
   return {
     ...base,
     awardedMarks: isExact ? question.maxMarks : 0,

@@ -154,14 +154,14 @@ const PhotoDoubtSolver: React.FC = () => {
   );
 
   const solveWithTutor = useCallback(
-    async (questionText: string, runId: number) => {
+    async (questionText: string, runId: number, lang: LanguageOption = language) => {
       setStage('solving');
       const controller = new AbortController();
       abortRef.current = controller;
       const reply = await requestTutorReply({
         question: buildTutorQuestion(questionText),
         mode: 'step_by_step',
-        language,
+        language: lang,
         hintsFirst: false,
         history: [],
         signal: controller.signal,
@@ -429,7 +429,7 @@ const PhotoDoubtSolver: React.FC = () => {
                   key={option.value}
                   type="button"
                   aria-pressed={language === option.value}
-                  onClick={() => setLanguage(option.value)}
+                  onClick={() => { setLanguage(option.value); if (option.value !== language && extractedRef.current && (answer || stage === 'done')) { const runId = runIdRef.current + 1; runIdRef.current = runId; setErrorMessage(''); void solveWithTutor(extractedRef.current, runId, option.value).catch((err: unknown) => { if (runIdRef.current !== runId) return; setErrorMessage(friendlyAiError(err)); setStage('error'); }); } }}
                   className={`min-h-9 cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-extrabold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                     language === option.value
                       ? 'bg-teal-600 text-white shadow'
@@ -564,11 +564,9 @@ const PhotoDoubtSolver: React.FC = () => {
                         type="button"
                         disabled={busy}
                         onClick={() => {
-                          setExtracted(followUp);
-                          extractedRef.current = followUp;
                           const runId = runIdRef.current + 1;
                           runIdRef.current = runId;
-                          void solveWithTutor(followUp, runId).catch((err: unknown) => {
+                          void solveWithTutor(`${extractedRef.current}\n\nFollow-up: ${followUp}`, runId).catch((err: unknown) => {
                             if (runIdRef.current !== runId) return;
                             setErrorMessage(friendlyAiError(err));
                             setStage('error');

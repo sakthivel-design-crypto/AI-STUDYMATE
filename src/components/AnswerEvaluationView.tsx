@@ -61,8 +61,8 @@ export const AnswerEvaluationView: React.FC = () => {
     setEvaluating(true);
     try {
       const items: QuestionEvaluationItem[] = [];
-      for (const q of activeKey.questions) {
-        const stuEntry = activeSub.answers.find((a) => a.questionId === q.id);
+      for (const [qi, q] of activeKey.questions.entries()) {
+        const stuEntry = activeSub.answers.find((a) => a.questionId === q.id) ?? activeSub.answers[qi];
         const studentAnswer = stuEntry?.answer || activeSub.overallText || '';
 
         const objResult = evaluateObjectiveAnswer(q, studentAnswer);
@@ -88,7 +88,7 @@ export const AnswerEvaluationView: React.FC = () => {
             type: q.type,
             studentAnswer,
             expectedAnswer: q.expectedAnswer,
-            awardedMarks: aiRes.awardedMarks,
+            awardedMarks: aiRes.awardedMarks > 0 ? aiRes.awardedMarks : Math.max(aiRes.awardedMarks, evaluateSubjectiveLocally(q, studentAnswer).awardedMarks),
             maxMarks: q.maxMarks,
             method: 'ai_rubric',
             confidence: aiRes.confidence,
@@ -564,11 +564,11 @@ const SelfEvaluationPanel: React.FC<{ notify: (m: string, k?: 'success' | 'warni
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
           Total Marks
-          <input type="number" inputMode="numeric" min={1} max={500} value={totalMarksText}
+          <input type="text" inputMode="numeric" pattern="[0-9]*" placeholder="e.g. 25" value={totalMarksText}
             onChange={(e) => setTotalMarksText(e.target.value.replace(/[^0-9]/g, '').slice(0, 3))}
             onBlur={() => setTotalMarksText(String(totalMarks))}
             aria-label="Total Marks"
-            className="mt-1 block w-28 min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-base font-bold" />
+            className="mt-1 block w-28 min-h-[48px] rounded-xl border-2 border-slate-400 dark:border-slate-600 bg-white dark:bg-slate-950 px-3 text-base font-bold text-slate-900 dark:text-white placeholder:text-slate-400 caret-slate-900 dark:caret-white focus:border-[color:var(--accent)] focus:outline-none focus:ring-2 focus:ring-[color:var(--accent-soft)]" />
         </label>
         <button type="button" disabled={Boolean(busy)} onClick={() => void evaluate()}
           className="min-h-[52px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl btn-theme px-8 text-sm font-bold text-white disabled:opacity-60 cursor-pointer">

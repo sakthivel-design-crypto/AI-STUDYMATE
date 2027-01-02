@@ -45,3 +45,19 @@ test('SM-2 spaced repetition scheduler advances intervals cleanly', () => {
   assert.equal(afterAgain.intervalDays, 0);
   assert.equal(isCardDueForReview(afterAgain, Date.now() + 1000), true);
 });
+
+test('v19: correct answers in natural formats score full, wrong score 0', async () => {
+  const { evaluateSubjectiveLocally } = await import('./evaluationEngine.ts');
+  const mcq: AnswerKeyQuestion = { id: 'q_1', number: 1, type: 'mcq', prompt: 'Powerhouse?', maxMarks: 2, expectedAnswer: 'B. Mitochondria' };
+  assert.equal(evaluateObjectiveAnswer(mcq, 'B')?.awardedMarks, 2);
+  assert.equal(evaluateObjectiveAnswer(mcq, 'Mitochondria')?.awardedMarks, 2);
+  assert.equal(evaluateObjectiveAnswer(mcq, 'B. Mitochondria')?.awardedMarks, 2);
+  assert.equal(evaluateObjectiveAnswer(mcq, 'A. Nucleus')?.awardedMarks, 0);
+  const fill: AnswerKeyQuestion = { id: 'q_2', number: 2, type: 'fill_blank', prompt: 'Gas?', maxMarks: 2, expectedAnswer: 'oxygen' };
+  assert.equal(evaluateObjectiveAnswer(fill, 'The gas released is oxygen.')?.awardedMarks, 2);
+  const subj: AnswerKeyQuestion = { id: 'q_3', number: 3, type: 'short_answer', prompt: 'Define photosynthesis', maxMarks: 5, expectedAnswer: 'Photosynthesis is the process by which green plants make food using sunlight water and carbon dioxide releasing oxygen' };
+  const good = evaluateSubjectiveLocally(subj, 'Photosynthesis is the process by which green plants make food using sunlight, water and carbon dioxide, releasing oxygen.');
+  assert.ok(good.awardedMarks >= 4, `good=${good.awardedMarks}`);
+  const bad = evaluateSubjectiveLocally(subj, 'Cricket is a game played with bat and ball.');
+  assert.equal(bad.awardedMarks, 0);
+});

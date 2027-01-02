@@ -382,7 +382,7 @@ export const TeacherPortalView: React.FC = () => {
     }
     const existing = answerKeys.find((k) => k.assignmentId === asg.id);
     const now = new Date().toISOString();
-    const questions = akDraftQuestions.map((q, idx) => ({ ...q, number: idx + 1 }));
+    const questions = akDraftQuestions.map((q, idx) => ({ ...q, id: existing?.questions[idx]?.id || q.id || `q_${idx + 1}`, number: idx + 1 }));
     const totalMarks = questions.reduce((sum, q) => sum + (Number(q.maxMarks) || 0), 0);
     const keyObj: AnswerKey = {
       id: existing?.id || `ak_${asg.id}`,

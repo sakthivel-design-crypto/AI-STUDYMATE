@@ -921,7 +921,7 @@ export async function requestParseAnswerKey(params: {
   return {
     questions: (data.questions ?? []).map((q, idx) => ({
       ...q,
-      id: `q_${Date.now()}_${idx + 1}`,
+      id: `q_${idx + 1}`,
       number: q.number || idx + 1,
       maxMarks: Math.max(0.5, Number(q.maxMarks) || 2),
     })),
